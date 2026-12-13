@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import dgram from 'node:dgram'
 import { once } from 'node:events'
 import fs from 'node:fs/promises'
@@ -16,10 +16,19 @@ if (!argument || argument === '--help' || process.argv.length !== 3) {
   console.log('Usage: node scripts/adaptive-smoke-core.mjs <packaged-core>')
   console.log('Optional: CVA_CORE_RUNNER=qemu-arm (one executable, without arguments)')
   console.log('Optional: CVA_WINDOWS_TUN=1 (GitHub-hosted Windows x64 runners only)')
+  console.log('Optional: CVA_AUTO_NETWORK=1 (native host, read-only local gateway identification)')
+  console.log('Optional: CVA_AUTO_NETWORK_STRICT_FIRST=1 (require a disk-cache hit on the first request)')
   process.exit(argument === '--help' ? 0 : 2)
 }
 
 const windowsTun = process.env.CVA_WINDOWS_TUN === '1'
+const autoNetwork = process.env.CVA_AUTO_NETWORK === '1'
+const strictAutoFirst = process.env.CVA_AUTO_NETWORK_STRICT_FIRST === '1'
+assert(!strictAutoFirst || autoNetwork, 'CVA_AUTO_NETWORK_STRICT_FIRST requires CVA_AUTO_NETWORK=1')
+if (autoNetwork) {
+  assert(!process.env.CVA_CORE_RUNNER && ['win32', 'linux', 'darwin'].includes(process.platform),
+    'CVA_AUTO_NETWORK requires a native Windows, Linux or macOS core')
+}
 if (windowsTun) {
   assert(process.platform === 'win32' && process.arch === 'x64' &&
     process.env.GITHUB_ACTIONS === 'true' &&
@@ -45,8 +54,16 @@ const directHost = 'direct-win.smoke.test'
 const selectedHost = 'selected-win.smoke.test'
 const directTunHost = 'direct-tun.smoke.test'
 const selectedTunHost = 'selected-tun.smoke.test'
+const autoWarmupHost = 'warmup-auto.smoke.test'
+const autoTargetHost = 'target-auto.smoke.test'
+const autoFirstHost = 'first-auto.smoke.test'
 const directHosts = new Set([directHost, directTunHost])
 const selectedHosts = new Set([selectedHost, selectedTunHost])
+if (autoNetwork) {
+  selectedHosts.add(autoWarmupHost)
+  selectedHosts.add(autoTargetHost)
+  selectedHosts.add(autoFirstHost)
+}
 let decoyAttempts = 0
 let healthCheckConnections = 0
 let loserApplicationBytes = 0
@@ -60,6 +77,10 @@ let result
 let tunContext
 let phase = 'fixture setup'
 let activeExchange
+let scenario = 'network-a-cold'
+let coreStarts = 0
+let autoRequests = 0
+let autoVerification
 const proxyConnects = { direct: 0, selected: 0, health: 0, unexpected: 0 }
 
 async function windowsSnapshot() {
@@ -139,6 +160,7 @@ async function prepareWindowsTun() {
 }
 
 function startCore(configPath) {
+  coreStarts++
   stopping = false
   coreFailure = undefined
   const args = ['-d', temporary, '-f', configPath]
@@ -244,12 +266,12 @@ function application(via) {
   })
 }
 
-function jsonRequest(port, endpoint, update) {
+function jsonRequest(port, endpoint, update, method = update ? 'PATCH' : 'GET') {
   return new Promise((resolve, reject) => {
     const body = update ? JSON.stringify(update) : undefined
     const request = http.request({
       hostname: '127.0.0.1', port, path: endpoint, agent: false,
-      method: update ? 'PATCH' : 'GET',
+      method,
       headers: {
         Authorization: `Bearer ${secret}`,
         ...(body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } : {}),
@@ -260,13 +282,13 @@ function jsonRequest(port, endpoint, update) {
       response.on('error', reject)
       response.on('end', () => {
         try {
-          assert.equal(response.statusCode, update ? 204 : 200, 'Controller request failed')
-          resolve(update ? null : JSON.parse(Buffer.concat(chunks).toString()))
+          assert.equal(response.statusCode, method === 'GET' ? 200 : 204, 'Controller request failed')
+          resolve(method === 'GET' ? JSON.parse(Buffer.concat(chunks).toString()) : null)
         } catch (error) { reject(error) }
       })
     })
     request.on('error', reject)
-    request.setTimeout(update ? 15000 : 2000, () => request.destroy(new Error('Controller request timed out')))
+    request.setTimeout(method === 'GET' ? 2000 : 15000, () => request.destroy(new Error('Controller request timed out')))
     request.end(body)
   })
 }
@@ -352,6 +374,40 @@ async function waitForInbound(port) {
   }), 'mixed proxy listener')
 }
 
+function fixtureNetworks(proxyPorts, destinations) {
+  // The bounded disk cache deliberately evicts colliding 12-bit slots. Choose
+  // fixture labels without collisions so this test checks network isolation,
+  // not the independent capacity/eviction policy tested in cachefile.
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const a = `smoke-network-a-${randomUUID()}`
+    const b = `smoke-network-b-${randomUUID()}`
+    const slots = []
+    for (const [network, port] of [[a, proxyPorts[0]], [b, proxyPorts[0]], [a, proxyPorts[1]]]) {
+      const fields = [network, 'VERGE-ADAPTIVE', 'SELECTED', 'Http', `127.0.0.1:${port}`, 'DIRECT', 'Direct', '']
+      const scope = createHash('sha256').update(JSON.stringify(fields)).digest()
+      for (const [host, destinationPort] of destinations) {
+        const portBytes = Buffer.alloc(2)
+        portBytes.writeUInt16BE(destinationPort)
+        const digest = createHash('sha256').update(scope).update(portBytes).update(host).digest()
+        slots.push(((digest[0] & 15) << 8) | digest[1])
+      }
+    }
+    if (new Set(slots).size === slots.length) return { a, b }
+  }
+  throw new Error('Could not allocate non-colliding history fixtures')
+}
+
+async function assertHistoryPrivacy(networks) {
+  const bytes = await fs.readFile(path.join(temporary, 'cache.db'))
+  assert(bytes.length > 0, 'No disk cache was created')
+  for (const value of [...directHosts, ...selectedHosts, ...Object.values(networks), secret]) {
+    assert(!bytes.includes(Buffer.from(value)), 'Disk history contains plaintext fixture identity or credentials')
+  }
+  for (const { payload } of expected.values()) {
+    assert(!bytes.includes(Buffer.from(payload)), 'Disk history contains an application payload')
+  }
+}
+
 function businessRequest(port, host, destinationPort, token, payload, address) {
   const result = new Promise((resolve, reject) => {
     const request = http.request({
@@ -424,11 +480,11 @@ try {
   const selectedApplication = application('SELECTED')
   const directPort = await listen(directApplication)
   const closedPort = await availablePort()
-  const proxy = http.createServer((_request, response) => {
+  const rejectProxyRequest = (_request, response) => {
     fixtureErrors.push('Expected HTTP CONNECT negotiation')
     response.writeHead(400).end()
-  })
-  proxy.on('connect', (request, socket, head) => {
+  }
+  const handleProxyConnect = (request, socket, head) => {
     const directDestination = [...directHosts].some(host => request.url === `${host}:${directPort}`)
     const selectedDestination = [...selectedHosts].some(host => request.url === `${host}:${closedPort}`)
     if (directDestination) {
@@ -455,8 +511,13 @@ try {
       fixtureErrors.push(`Unexpected proxy destination ${request.url}`)
       socket.destroy()
     }
-  })
+  }
+  const proxy = http.createServer(rejectProxyRequest)
+  proxy.on('connect', handleProxyConnect)
   const proxyPort = await listen(proxy)
+  const replacementProxy = http.createServer(rejectProxyRequest)
+  replacementProxy.on('connect', handleProxyConnect)
+  const replacementProxyPort = await listen(replacementProxy)
   const decoy = net.createServer(socket => {
     decoyAttempts++
     socket.destroy()
@@ -464,8 +525,9 @@ try {
   const decoyPort = await listen(decoy)
   const inboundPort = await availablePort()
   const controllerPort = await availablePort()
-  assert.equal(new Set([directPort, closedPort, proxyPort, decoyPort, inboundPort, controllerPort]).size, 6,
+  assert.equal(new Set([directPort, closedPort, proxyPort, replacementProxyPort, decoyPort, inboundPort, controllerPort]).size, 7,
     'OS reused a reserved port; rerun the smoke test')
+  const networks = fixtureNetworks([proxyPort, replacementProxyPort], [[directHost, directPort], [selectedHost, closedPort]])
   const configPath = path.join(temporary, 'config.yaml')
   const configuration = {
     'mixed-port': inboundPort,
@@ -490,6 +552,7 @@ try {
     'proxy-groups': [{
       name: 'VERGE-ADAPTIVE', type: 'fallback', proxies: ['SELECTED', 'DIRECT'],
       'destination-aware': true, interval: 0, lazy: true,
+      'destination-network': networks.a,
       url: `http://127.0.0.1:${closedPort}/health`,
     }],
     rules: ['MATCH,VERGE-ADAPTIVE'],
@@ -501,6 +564,7 @@ try {
     try { return await jsonRequest(controllerPort, '/version') } catch { return null }
   }, 'core startup')
   assert(version.capabilities?.includes('destination-aware'), 'Packaged core lacks destination-aware capability')
+  assert(version.capabilities?.includes('destination-persistence-v2'), 'Packaged core lacks destination-persistence-v2 capability')
   phase = 'mixed proxy startup'
   await waitForInbound(inboundPort)
   phase = 'loopback exchanges'
@@ -508,7 +572,7 @@ try {
     const token = randomUUID()
     const payload = `application-payload-${token}`
     expected.set(token, { payload, via })
-    activeExchange = { host, via, decision, inbound: address ? 'TUN' : 'HTTP', stage: 'application delivery' }
+    activeExchange = { scenario, host, via, decision, inbound: address ? 'TUN' : 'HTTP', stage: 'application delivery' }
     const completed = businessRequest(inboundPort, host, destinationPort, token, payload, address)
     let requestFailure
     completed.catch(error => { requestFailure = error })
@@ -530,10 +594,12 @@ try {
     assert(connection.chains.includes('VERGE-ADAPTIVE'))
     assert(connection.chains.includes(via))
     assert(connection.chains.every(name => name === 'VERGE-ADAPTIVE' || name === via))
-    assert.equal(connection.destinationDecision, decision)
+    const observedDecision = connection.destinationDecision
+    if (Array.isArray(decision)) assert(decision.includes(observedDecision), 'Unexpected warmup decision')
+    else assert.equal(observedDecision, decision)
     assert.equal(connection.rule.toLowerCase(), 'match')
     if (address) assert.equal(connection.metadata.type.toLowerCase(), 'tun', 'Business traffic bypassed TUN')
-    decisions.push({ host, via, decision, chains: connection.chains, inbound: connection.metadata.type })
+    decisions.push({ scenario, host, via, decision: observedDecision, chains: connection.chains, inbound: connection.metadata.type })
     activeExchange.stage = 'business response'
     received[0].response.writeHead(200, { Connection: 'close' }).end(`received-via-${via}`)
     assert.equal(await completed, `received-via-${via}`)
@@ -543,6 +609,7 @@ try {
       return !(snapshot.connections || []).some(row => row.id === connection.id)
     }, 'connection cleanup')
     activeExchange = undefined
+    return observedDecision
   }
   for (const test of [
     [directHost, directPort, 'DIRECT', 'race'],
@@ -550,8 +617,98 @@ try {
     [directHost, directPort, 'DIRECT', 'cache'],
     [selectedHost, closedPort, 'SELECTED', 'cache'],
   ]) await checkExchange(test)
+  for (const [name, network, port, modes] of [
+    ['same-network-restart', networks.a, proxyPort, ['disk-cache']],
+    ['other-network-cold', networks.b, proxyPort, ['race', 'cache']],
+    ['return-original-network', networks.a, proxyPort, ['disk-cache']],
+    ['changed-endpoint-cold', networks.a, replacementProxyPort, ['race']],
+    ['changed-endpoint-restart', networks.a, replacementProxyPort, ['disk-cache']],
+  ]) {
+    scenario = name
+    phase = `${scenario}: restart`
+    await eventually(() => losingSockets.size === 0, 'losing connection cleanup before restart')
+    await jsonRequest(controllerPort, '/cache/destination/sync', undefined, 'POST')
+    await stopCore()
+    await assertHistoryPrivacy(networks)
+    directRequestObserved = false
+    configuration['proxy-groups'][0]['destination-network'] = network
+    configuration.proxies[0].port = port
+    await fs.writeFile(configPath, JSON.stringify(configuration, null, 2))
+    startCore(configPath)
+    await eventually(async () => {
+      try { return await jsonRequest(controllerPort, '/version') } catch { return null }
+    }, `core startup for ${scenario}`)
+    await waitForInbound(inboundPort)
+    phase = `${scenario}: exchanges`
+    for (const decision of modes) {
+      await checkExchange([directHost, directPort, 'DIRECT', decision])
+      await checkExchange([selectedHost, closedPort, 'SELECTED', decision])
+    }
+  }
+  if (autoNetwork) {
+    const before = expected.size
+    networks.auto = `smoke-auto-${randomUUID()}`
+    configuration['proxy-groups'][0]['destination-network'] = networks.auto
+    configuration['proxy-groups'][0]['destination-network-auto'] = true
+    configuration.proxies[0].port = proxyPort
+    const restartAuto = async () => {
+      await jsonRequest(controllerPort, '/cache/destination/sync', undefined, 'POST')
+      await stopCore()
+      await assertHistoryPrivacy(networks)
+      await fs.writeFile(configPath, JSON.stringify(configuration, null, 2))
+      startCore(configPath)
+      await eventually(async () => {
+        try { return await jsonRequest(controllerPort, '/version') } catch { return null }
+      }, 'automatic network core startup')
+      await waitForInbound(inboundPort)
+    }
+    const warmup = async () => {
+      const deadline = Date.now() + 15000
+      while (Date.now() < deadline) {
+        const decision = await checkExchange([autoWarmupHost, closedPort, 'SELECTED', ['race', 'cache', 'disk-cache']])
+        if (decision === 'cache' || decision === 'disk-cache') return
+        await delay(150)
+      }
+      throw new Error('Automatic network warmup did not reach cache; a stable local gateway identity is required')
+    }
+    scenario = 'auto-network-learning'
+    phase = scenario
+    await restartAuto()
+    await warmup()
+    await checkExchange([autoTargetHost, closedPort, 'SELECTED', 'race'])
+    await checkExchange([autoTargetHost, closedPort, 'SELECTED', 'cache'])
+    await checkExchange([autoFirstHost, closedPort, 'SELECTED', 'race'])
+    await checkExchange([autoFirstHost, closedPort, 'SELECTED', 'cache'])
+    await jsonRequest(controllerPort, '/cache/destination/sync', undefined, 'POST')
+    scenario = 'auto-network-disk-preflight'
+    phase = scenario
+    // Reload discards destination memory while retaining the observed host
+    // identity. All records must survive before testing a full restart.
+    // A cache miss here fails explicitly; it is not assumed to be a collision.
+    await jsonRequest(controllerPort, '/configs?force=true', { path: configPath }, 'PUT')
+    await warmup()
+    await checkExchange([autoTargetHost, closedPort, 'SELECTED', 'disk-cache'])
+    await checkExchange([autoFirstHost, closedPort, 'SELECTED', 'disk-cache'])
+    scenario = 'auto-network-process-restart'
+    phase = scenario
+    await restartAuto()
+    const firstRequestDecision = await checkExchange([
+      autoFirstHost, closedPort, 'SELECTED', strictAutoFirst ? 'disk-cache' : ['race', 'disk-cache'],
+    ])
+    // Keep the main target untouched while the separate warmup target waits
+    // for identity readiness. Its first request must restore the disk choice.
+    await warmup()
+    await checkExchange([autoTargetHost, closedPort, 'SELECTED', 'disk-cache'])
+    autoRequests = expected.size - before
+    autoVerification = {
+      requests: autoRequests, diskCoexistence: true, processRestart: true,
+      firstRequestDecision, firstRequestRequired: strictAutoFirst,
+    }
+  }
   if (windowsTun) {
+    scenario = 'isolated-tun'
     phase = 'isolated TUN startup'
+    await jsonRequest(controllerPort, '/cache/destination/sync', undefined, 'POST')
     await stopCore()
     directRequestObserved = false
     const dnsPort = await availablePort()
@@ -560,6 +717,7 @@ try {
       listen: `127.0.0.1:${dnsPort}`, 'enhanced-mode': 'fake-ip',
       'fake-ip-range': `${tunContext.base}.1/24`, 'fake-ip-filter': [],
     }
+    configuration['proxy-groups'][0]['destination-network-auto'] = false
     configuration.tun = {
       enable: true, device: tunContext.device, stack: 'gvisor', mtu: 1500,
       'auto-route': true, 'auto-detect-interface': false, 'auto-redirect': false,
@@ -616,8 +774,9 @@ try {
     assert(dnsQueries.has(directTunHost) && dnsQueries.has(selectedTunHost))
   }
   phase = 'final fixture assertions'
+  await jsonRequest(controllerPort, '/cache/destination/sync', undefined, 'POST')
   await eventually(() => losingSockets.size === 0, 'losing connection cleanup')
-  const requestCount = windowsTun ? 8 : 4
+  const requestCount = (windowsTun ? 20 : 16) + autoRequests
   assert.equal(deliveries.size, requestCount)
   for (const rows of deliveries.values()) assert.equal(rows.length, 1)
   assert.equal(decoyAttempts, 0, 'An unselected proxy was attempted')
@@ -629,6 +788,12 @@ try {
     applicationRequests: requestCount, applicationDeliveries: requestCount,
     localHealthCheckConnections: healthCheckConnections,
     unselectedProxyAttempts: decoyAttempts, losingProxyApplicationBytes: loserApplicationBytes,
+    history: {
+      coreStarts, sameNetworkRestart: true, networkIsolation: true,
+      returnToOriginalNetwork: true, changedEndpointRejected: true, changedEndpointRestart: true,
+      noPlaintextIdentityOrPayload: true,
+    },
+    ...(autoVerification ? { automaticNetwork: autoVerification } : {}),
     decisions,
     ...(windowsTun ? { windowsTun: {
       subnet: tunContext.prefix, requests: 4, dnsMode: 'disabled',

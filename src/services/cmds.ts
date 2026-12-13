@@ -120,10 +120,10 @@ export async function takeAdaptiveRequest() {
 }
 
 export async function getAdaptiveSelection() {
-  const value = await commands.getAdaptiveSelection()
+  const value = await commands.getAdaptivePreferences()
   if (!value) return null
-  const [profile, node, pin] = value
-  return { profile, node, pin }
+  const [profile, node, pin, persist, network] = value
+  return { profile, node, pin, persist, network }
 }
 
 export async function getRuntimeConfig() {
@@ -168,10 +168,12 @@ export async function enableAdaptiveMode(
   node: string,
   probe: boolean,
   pin: boolean,
+  persist = false,
+  network = '',
 ) {
   return commands.patchClashConfig({
     mode: 'adaptive',
-    'verge-adaptive': { profile, node, probe, pin },
+    'verge-adaptive': { profile, node, probe, pin, persist, network },
   })
 }
 

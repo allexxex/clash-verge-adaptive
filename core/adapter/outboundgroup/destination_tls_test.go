@@ -118,7 +118,7 @@ func testDestinationTLSProbe(t *testing.T, kind C.AdapterType) {
 		return group.(*Fallback), nil
 	}
 	for _, invalid := range []map[string]any{
-		{"destination-aware": false}, {"destination-tls-probe": false}, {"destination-network": "home"},
+		{"destination-aware": false}, {"destination-tls-probe": false},
 		{"proxies": []string{"DIRECT", "selected"}}, {"include-all": true}, {"exclude-type": "Vless"},
 	} {
 		if _, err := parse(invalid); err == nil {
@@ -136,6 +136,9 @@ func testDestinationTLSProbe(t *testing.T, kind C.AdapterType) {
 		}
 	}
 	leaf.info = C.ProxyInfo{}
+	if persisted, err := parse(map[string]any{"destination-network": "home"}); err != nil || persisted.destination.disk == nil {
+		t.Fatal("TLS persistence configuration rejected", err)
+	}
 	f, err := parse(nil)
 	if err != nil {
 		t.Fatal(err)

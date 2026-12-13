@@ -59,6 +59,10 @@ const pinnedDomains = [
   'oaiusercontent.com',
 ]
 
+export const validAdaptiveNetwork = (network: string) =>
+  new TextEncoder().encode(network.trim()).length <= 128 &&
+  !/[,\p{Cc}\p{Zl}\p{Zp}]/u.test(network.trim())
+
 const selectedDefinition = (proxies: unknown, name: string) => {
   if (!Array.isArray(proxies)) return
   const matches = (proxies as Record<string, unknown>[]).filter(

@@ -49,7 +49,7 @@ func TestDestinationHistoryRestart(t *testing.T) {
 	f := destinationTestGroup(t, a, b, true)
 	f.destination.disk = newDestinationHistory(f.Name(), "home", f.destination.proxies)
 	metadata := &C.Metadata{Host: "example.test", DstPort: 443}
-	conn := f.DialDestination(context.Background(), metadata)
+	conn, decision := f.DialDestinationWithDecision(context.Background(), metadata)
 	if conn == nil {
 		t.Fatal("no destination connection")
 	}
@@ -57,23 +57,33 @@ func TestDestinationHistoryRestart(t *testing.T) {
 
 	key := destinationKey{host: metadata.Host, port: metadata.DstPort}
 	if phase == "learn" {
-		digest := f.destination.disk.key(key)
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			if choice, _ := cache.DestinationChoice(digest, time.Now()); choice == 2 {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
+		if err := SyncDestinationHistory(2 * time.Second); err != nil {
+			t.Fatalf("sync learned preference: %v", err)
 		}
-		t.Fatal("best candidate was not persisted")
+		if choice, _ := cache.DestinationChoice(f.destination.disk.key(key), time.Now()); choice != 2 {
+			t.Fatal("sync returned before the best candidate was persisted")
+		}
+		return
+	}
+	if decision != "disk-cache" {
+		t.Fatalf("restart decision = %q, expected a restored choice", decision)
 	}
 	if a.calls.Load() != 0 || b.calls.Load() != 1 {
 		t.Fatalf("restarted selector dialed A %d times and B %d times", a.calls.Load(), b.calls.Load())
 	}
+	now := time.Now()
+	choice, expires := cache.DestinationChoice(f.destination.disk.key(key), now)
+	if choice != 2 || !expires.After(now.Add(10*time.Minute)) || expires.After(now.Add(24*time.Hour)) {
+		t.Fatalf("restart record choice = %d, remaining lifetime = %s", choice, expires.Sub(now))
+	}
+	f.destination.preferred.Delete(key)
+	if choice, _ := f.destination.preference(key); choice != "" {
+		t.Fatalf("an expired memory choice reloaded the old restart record: %q", choice)
+	}
 
 	office := destinationTestGroup(t, a, b, true)
 	office.destination.disk = newDestinationHistory(office.Name(), "office", office.destination.proxies)
-	if choice := office.destination.preference(key); choice != "" {
+	if choice, _ := office.destination.preference(key); choice != "" {
 		t.Fatalf("a different network reused candidate %q", choice)
 	}
 }

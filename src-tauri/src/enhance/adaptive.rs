@@ -1,6 +1,7 @@
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
+use sha2::{Digest as _, Sha256};
 
 pub(crate) const KEY: &str = "verge-adaptive";
 const GROUP: &str = "VERGE-ADAPTIVE";
@@ -44,6 +45,10 @@ pub(crate) struct Selection {
     pub pin: bool,
     #[serde(default)]
     pub profile: String,
+    #[serde(default)]
+    pub persist: bool,
+    #[serde(default)]
+    pub network: String,
 }
 
 impl Selection {
@@ -67,6 +72,13 @@ impl Selection {
     }
 
     pub fn validate<'a>(&self, config: &'a Mapping, profile: &str) -> Result<(&'a str, Option<&'static str>)> {
+        let network = self.network.trim();
+        ensure!(
+            network.len() <= 128
+                && !network.chars().any(char::is_control)
+                && !network.contains([',', '\u{2028}', '\u{2029}']),
+            "Network label must be at most 128 bytes without control characters or commas"
+        );
         ensure!(
             !profile.is_empty() && self.profile == profile,
             "Select a node in the current profile"
@@ -142,6 +154,25 @@ impl Selection {
         let (_, probe) = self.validate(config, profile)?;
         let tls = probe.is_some();
         let node = self.node.as_str();
+        let persistent_scope = if self.persist {
+            let definition = config["proxies"]
+                .as_sequence()
+                .and_then(|proxies| {
+                    proxies
+                        .iter()
+                        .find(|proxy| proxy.get("name").and_then(Value::as_str) == Some(node))
+                })
+                .context("Selected node unavailable")?;
+            // The automatic network fingerprint is added by the core. A change to
+            // credentials or transport must also invalidate a saved preference.
+            let encoded = serde_json::to_vec(&(profile, self.network.trim(), definition))?;
+            Some(format!(
+                "verge-v1-{}",
+                crate::utils::help::hex_encode(&Sha256::digest(encoded))
+            ))
+        } else {
+            None
+        };
         let reserved = |p: &Value| p.get("name").and_then(Value::as_str) == Some(GROUP);
         ensure!(
             !config
@@ -163,6 +194,10 @@ impl Selection {
         group.insert("type".into(), "fallback".into());
         group.insert("hidden".into(), true.into());
         group.insert("destination-aware".into(), true.into());
+        if let Some(scope) = persistent_scope {
+            group.insert("destination-network".into(), scope.into());
+            group.insert("destination-network-auto".into(), true.into());
+        }
         if tls {
             group.insert("destination-tls-probe".into(), true.into());
         }
@@ -253,8 +288,71 @@ dns: {enable: true}
             profile: "one".into(),
             pin: true,
             probe: true,
+            ..Selection::default()
         };
         Ok((config, selection))
+    }
+
+    #[test]
+    fn legacy_settings_do_not_enable_persistence() -> Result<()> {
+        let saved = serde_yaml_ng::from_str("verge-adaptive: {node: SG, profile: one, probe: true, pin: true}")?;
+        let selection = Selection::read(&saved)?;
+        assert!(!selection.persist);
+        assert!(selection.network.is_empty());
+        let (mut config, _) = fixture()?;
+        apply(&mut config, &selection, "one", false)?;
+        assert!(config["proxy-groups"][1].get("destination-network").is_none());
+        assert!(config["proxy-groups"][1].get("destination-network-auto").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn persistence_is_scoped_to_profile_label_and_complete_node_definition() -> Result<()> {
+        let (config, mut selection) = fixture()?;
+        selection.persist = true;
+        selection.network = " home ".into();
+        let render = |mut source: Mapping, choice: &Selection| -> Result<Value> {
+            apply(&mut source, choice, &choice.profile, false)?;
+            Ok(source["proxy-groups"][1].clone())
+        };
+        let initial = render(config.clone(), &selection)?;
+        assert_eq!(initial["destination-network-auto"], true);
+        assert_eq!(initial["destination-tls-probe"], true);
+        assert_eq!(initial["proxies"], serde_yaml_ng::from_str::<Value>("[SG, DIRECT]")?);
+        let scope = initial["destination-network"].as_str().context("missing scope")?;
+        assert_eq!(scope.len(), 73);
+        assert!(scope.starts_with("verge-v1-"));
+        let saved = Selection::read(&selection.patch()?)?;
+        assert!(saved.persist);
+        assert_eq!(saved.network, " home ");
+        selection.network = "home".into();
+        assert_eq!(render(config.clone(), &selection)?["destination-network"], scope);
+        selection.network = "office".into();
+        assert_ne!(render(config.clone(), &selection)?["destination-network"], scope);
+        selection.network = "home".into();
+        selection.profile = "another subscription".into();
+        assert_ne!(render(config.clone(), &selection)?["destination-network"], scope);
+        selection.profile = "one".into();
+        let mut changed = config;
+        changed["proxies"][1]["password"] = "different credential".into();
+        let changed_scope = render(changed, &selection)?["destination-network"].clone();
+        assert_ne!(changed_scope, scope);
+        assert!(!changed_scope.as_str().unwrap().contains("different credential"));
+        Ok(())
+    }
+
+    #[test]
+    fn network_label_rejects_oversized_or_ambiguous_text() -> Result<()> {
+        let (config, mut selection) = fixture()?;
+        for label in ["x".repeat(129), "a,b".into(), "a\nb".into(), "a\u{2028}b".into()] {
+            selection.network = label;
+            assert!(selection.validate(&config, "one").is_err());
+        }
+        selection.network = "家".repeat(42);
+        assert!(selection.validate(&config, "one").is_ok());
+        selection.network.push('家');
+        assert!(selection.validate(&config, "one").is_err());
+        Ok(())
     }
 
     #[test]

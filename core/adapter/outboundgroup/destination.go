@@ -2,6 +2,7 @@ package outboundgroup
 
 import (
 	"context"
+	"crypto/sha256"
 	"net/netip"
 	"strings"
 	"sync"
@@ -20,28 +21,33 @@ import (
 const (
 	destinationTimeout = time.Second
 	destinationTTL     = 10 * 60
+	destinationDiskTTL = 24 * time.Hour
 	destinationLimit   = 1024
 )
 
 type destinationKey struct {
-	host string
-	port uint16
+	host    string
+	port    uint16
+	network [32]byte
 }
 
 type destinationFallback struct {
 	proxies   [2]C.Proxy
 	preferred *lru.LruCache[destinationKey, string]
+	restored  *lru.LruCache[destinationKey, bool]
 	races     chan struct{}
 	disk      *destinationHistory
 	update    sync.Mutex
 	locality  *destinationLocality
 	tlsProbe  bool
+	network   func() (string, bool)
 }
 
 func newDestinationFallback(proxies [2]C.Proxy) *destinationFallback {
 	return &destinationFallback{
 		proxies:   proxies,
 		preferred: lru.New(lru.WithSize[destinationKey, string](destinationLimit), lru.WithAge[destinationKey, string](destinationTTL)),
+		restored:  lru.New(lru.WithSize[destinationKey, bool](4096), lru.WithAge[destinationKey, bool](24*60*60)),
 		races:     make(chan struct{}, 8),
 	}
 }
@@ -105,12 +111,24 @@ func (f *Fallback) DialDestinationWithDecision(ctx context.Context, metadata *C.
 		return nil, "fallback"
 	}
 	key := destinationKey{host: host, port: metadata.DstPort}
+	cacheable := true
+	if state.network != nil {
+		network, ok := state.network()
+		cacheable = ok && network != ""
+		if cacheable {
+			key.network = sha256.Sum256([]byte(network))
+		}
+	}
 	proxies := state.proxies
 	f.Touch()
 
 	ctx, cancel := context.WithTimeout(ctx, destinationTimeout)
 	defer cancel()
-	preferred := state.preference(key)
+	preferred := ""
+	restored := false
+	if cacheable {
+		preferred, restored = state.preference(key)
+	}
 	decision := "race"
 	var conn C.Conn
 	var winner string
@@ -121,6 +139,9 @@ func (f *Fallback) DialDestinationWithDecision(ctx context.Context, metadata *C.
 		conn = dialDestination(ctx, proxies[0], metadata.Clone())
 		if conn != nil {
 			winner, decision = preferred, "cache"
+			if restored {
+				decision = "disk-cache"
+			}
 		} else if !state.tlsProbe && f.selected.Load() == "" {
 			conn = dialDestination(ctx, proxies[1], metadata.Clone())
 			if conn != nil {
@@ -158,7 +179,7 @@ func (f *Fallback) DialDestinationWithDecision(ctx context.Context, metadata *C.
 		_ = conn.Close()
 		return nil, "fallback"
 	}
-	if preferred != winner {
+	if cacheable && preferred != winner {
 		state.remember(key, preferred, winner)
 	}
 	if conn == nil {

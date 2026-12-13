@@ -78,6 +78,7 @@ export const getDecisionKey = (decision?: string, host?: string) => {
   switch (decision) {
     case 'race':
     case 'cache':
+    case 'disk-cache':
     case 'correction':
     case 'fallback':
     case 'manual':

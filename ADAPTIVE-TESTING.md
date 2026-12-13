@@ -18,11 +18,13 @@ The release-script tests exercise wrong or incomplete artifact sets, mixed sourc
 From `core/`:
 
 ```sh
-go test -mod=readonly -tags with_gvisor -count=1 ./adapter/outboundgroup ./dns ./tunnel -run 'Destination|Locality'
-go test -mod=readonly -tags with_gvisor -race -count=1 ./adapter/outboundgroup ./dns ./tunnel -run 'Destination|Locality'
+go test -mod=readonly -tags with_gvisor -count=1 ./adapter/outboundgroup ./component/profile/cachefile ./dns ./tunnel -run 'Destination|Locality'
+go test -mod=readonly -tags with_gvisor -race -count=1 ./adapter/outboundgroup ./component/profile/cachefile ./dns ./tunnel -run 'Destination|Locality'
 ```
 
-The race-detector command requires CGO and a supported native C toolchain. The release workflow runs it on Linux x64. These existing tests cover adaptive connection selection, destination information, persistence behavior, failure handling and delivery boundaries. They do not access a user's subscription or prove Internet performance.
+The race-detector command requires CGO and a supported native C toolchain. The release workflow runs it on Linux x64. These tests cover adaptive connection selection, destination information, restart persistence, network isolation during an in-flight dial, bounded storage, malformed records, failure handling and delivery boundaries. They do not access a user's subscription or prove Internet performance.
+
+Set `MIHOMO_TEST_DESTINATION_NETWORK=1` to additionally require two matching fingerprints from the actual host's existing IPv4 gateway and neighbor tables. This read-only test fails if no complete identity can be observed; the default unit test run skips it. Set `CVA_AUTO_NETWORK=1` when running `node scripts/adaptive-smoke-core.mjs <core>` to exercise automatic network identity and persistent reuse across real core restarts. These checks do not change routes, system proxy settings or TUN.
 
 For native application tests, prepare the bundled resources and a core for the host architecture. For example, on Windows x64:
 
@@ -46,7 +48,7 @@ A workflow configuration is not a test result. The successful run URL, source co
 
 Run **Adaptive package acceptance** with the numeric release workflow run ID and `target=all`. Use a single target for diagnosis only. The workflow checks the triggering repository, workflow path, main branch, commit, target, version and hashes. It downloads the existing artifacts without rebuilding them. The Windows host running a daily client is never used for installation tests.
 
-- The packaged core runs against temporary loopback DNS, origin, HTTP CONNECT and unused proxy fixtures. A successful run requires both DIRECT and the selected proxy, race and cache decisions, exactly one delivery per request and no attempts through the unused proxy.
+- The packaged core runs against temporary loopback DNS, origin, HTTP CONNECT and unused proxy fixtures. A successful run requires both DIRECT and the selected proxy, race and cache decisions, reuse after restart, separate network labels, invalidation when the selected proxy endpoint changes, exactly one delivery per request and no attempts through the unused proxy.
 - Windows x64 additionally exercises Wintun with a dedicated benchmark subnet on the hosted VM. The test checks the TUN ingress, explicitly disables TUN before exit and compares routes, adapters, DNS and system proxy settings with the baseline. Use `run_id=core` to diagnose this test directly from source. That diagnostic cannot certify a package.
 - On native runners the test launches the portable application and checks its own runtime configuration, mixed port and a loopback HTTP response. It then repeats the launch for the NSIS installation, the application copied from the DMG, or the DEB installed using APT. It checks NSIS uninstallation, macOS signing, Debian package removal, RPM digests and both Linux package payloads.
 - Windows ARM64 uses a hosted ARM64 machine for package acceptance. Linux ARMv7 runs the core through QEMU user emulation and checks both Linux package payloads. It has no desktop startup or package manager installation test. RPM verification covers metadata and extracted contents only. The launcher test terminates its own process tree and does not prove graceful shutdown or visual rendering.
@@ -63,6 +65,17 @@ Run in a disposable VM or another isolated test environment first. Do not instal
 4. Leave ChatGPT/OpenAI pinning enabled for a live-service test. Pinned connections may display the selected node directly, without an adaptive race. A successful fixture test does not establish that the chosen provider can reach ChatGPT.
 5. Change the selected node and create new connections. Switch among rule, global, direct and adaptive modes, then restart the client. Check the restored selection and original subscription behavior. Existing connections retain their earlier routing decision and must be evaluated separately.
 6. Verify that the installer and uninstaller preserve the upstream client's files, settings, services and shortcuts. After uninstalling this fork, start the daily client and check its ordinary operation.
+
+### Persistent learning
+
+In the Adaptive dialog, enable **Remember learned routes after restart**. With an active node, the switch saves immediately; otherwise choose a node and confirm any prompt. Persistence is off by default. Leave the optional network label empty for automatic identity, or assign an additional label when testing different environments that share a gateway identity. For an active node, save a label edit with **Apply network label**.
+
+1. Keep the same subscription, selected node and label. Request an unpinned test host, then open a new connection to it. The connection details show `race` or `tls-probe` for a comparison and `cache` for a memory hit.
+2. Exit normally and restart from the same writable data directory within 24 hours. A new connection to the original host should show **Restored learned route** (`disk-cache`) once the gateway identity is available. Later connections can show `cache`. Pinned ChatGPT/OpenAI requests bypass learning and are unsuitable for this check.
+3. Change networks, or change only the additional label and apply it. The first connection to the test host should compare paths again. Return to the original network/label to check independent reuse.
+4. Change the selected node, its credentials or its subscription. Saved choices from the old configuration must not be reused. Disable persistence to return to memory-only learning.
+
+Disk records expire after 24 hours; an in-memory choice is compared again after ten minutes. The disk cache has at most 4,096 slots and may evict a colliding record earlier. Missing gateway neighbor data, IPv6-only access and interfaces without a usable MAC disable reuse until a complete automatic identity is available. Labels add isolation but cannot bypass that requirement. A normal exit waits briefly for queued writes; forced termination can lose the newest updates. The package launch smoke test terminates its own process tree and does not certify the GUI's graceful-exit path.
 
 Use controlled local endpoints to count deliveries when checking the connection-race behavior. An application response by itself does not prove that another endpoint received no duplicate request.
 

@@ -52,6 +52,23 @@ fn sidecar_config_without_tun(yaml: &str) -> Result<std::string::String> {
 
 const SIDECAR_READINESS_ATTEMPTS: usize = 30;
 
+fn validate_persistent_core(saved: &serde_yaml_ng::Mapping, capabilities: Option<&serde_json::Value>) -> Result<()> {
+    let persistent = saved.get("mode").and_then(serde_yaml_ng::Value::as_str) == Some("adaptive")
+        && saved
+            .get(crate::enhance::adaptive::KEY)
+            .and_then(|choice| choice.get("persist"))
+            .and_then(serde_yaml_ng::Value::as_bool)
+            == Some(true);
+    anyhow::ensure!(
+        !persistent
+            || capabilities
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|caps| caps.iter().any(|cap| cap == "destination-persistence-v2")),
+        "Saved persistent learning requires a core with destination-persistence-v2 support"
+    );
+    Ok(())
+}
+
 #[cfg(target_os = "windows")]
 async fn retry_service_start<Start, StartFuture>(
     attempts: usize,
@@ -323,13 +340,14 @@ impl CoreManager {
             }
         });
 
+        let saved = Config::clash().await.latest_arc();
         let readiness = poll_sidecar_readiness(SIDECAR_READINESS_ATTEMPTS, SIDECAR_READINESS_INTERVAL, || async {
-            tokio::time::timeout(SIDECAR_READINESS_PROBE_TIMEOUT, async {
+            let version = tokio::time::timeout(SIDECAR_READINESS_PROBE_TIMEOUT, async {
                 handle::Handle::mihomo().get_version().await
             })
             .await
             .context("Mihomo readiness probe timed out")??;
-            Ok(())
+            validate_persistent_core(&saved.0, version.extra.get("capabilities"))
         })
         .await;
         if let Err(readiness_error) = readiness {
@@ -360,6 +378,32 @@ impl CoreManager {
     pub(super) async fn stop_core_by_sidecar_unprepared(&self) -> Result<()> {
         let process = self.sidecar.lock().process.take();
         if let Some(process) = process {
+            let flush = async {
+                let core = handle::Handle::mihomo();
+                let version = core.get_version().await?;
+                if version
+                    .extra
+                    .get("capabilities")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|caps| caps.iter().any(|cap| cap == "destination-persistence-v2"))
+                {
+                    core.load_ctx()
+                        .build_request(reqwest::Method::POST, "/cache/destination/sync")?
+                        .send()
+                        .await?
+                        .error_for_status()?;
+                }
+                anyhow::Ok(())
+            };
+            match tokio::time::timeout(std::time::Duration::from_secs(3), flush).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => logging!(
+                    warn,
+                    Type::Core,
+                    "could not flush learned routes before stopping: {error}"
+                ),
+                Err(_) => logging!(warn, Type::Core, "learned route flush timed out before stopping"),
+            }
             let pid = process.child.pid();
             #[cfg(target_os = "windows")]
             drop(process.job);
@@ -746,8 +790,26 @@ mod tests {
 
 #[cfg(test)]
 mod adaptive_sidecar_tests {
-    use super::sidecar_config_without_tun;
+    use super::{sidecar_config_without_tun, validate_persistent_core};
     use serde_yaml_ng::Value;
+
+    #[test]
+    fn persistent_restart_requires_the_network_isolation_capability() -> anyhow::Result<()> {
+        let saved = serde_yaml_ng::from_str("mode: adaptive\nverge-adaptive: {persist: true}")?;
+        let current = serde_json::json!(["destination-aware", "destination-persistence-v2"]);
+        let old = serde_json::json!(["destination-aware", "destination-network"]);
+        assert!(validate_persistent_core(&saved, Some(&current)).is_ok());
+        assert!(validate_persistent_core(&saved, Some(&old)).is_err());
+        assert!(validate_persistent_core(&saved, None).is_err());
+        for legacy in [
+            "mode: rule\nverge-adaptive: {persist: true}",
+            "mode: adaptive\nverge-adaptive: {persist: false}",
+            "mode: adaptive\nverge-adaptive: {node: SG}",
+        ] {
+            assert!(validate_persistent_core(&serde_yaml_ng::from_str(legacy)?, None).is_ok());
+        }
+        Ok(())
+    }
 
     #[test]
     fn an_unprivileged_spawn_cannot_reenable_saved_tun() -> anyhow::Result<()> {

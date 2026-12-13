@@ -40,6 +40,7 @@ import {
   adaptiveNodes,
   buildAdaptiveTestConfig,
   probeCapability,
+  validAdaptiveNetwork,
 } from './adaptive-routing'
 
 interface PickerProps {
@@ -51,6 +52,8 @@ interface PickerProps {
     node: string,
     probe: boolean,
     pin: boolean,
+    persist: boolean,
+    network: string,
   ) => Promise<void>
 }
 
@@ -90,6 +93,8 @@ function NodeList({
     protocol: string
   } | null>(null)
   const [draftPin, setDraftPin] = useState(true)
+  const [draftPersist, setDraftPersist] = useState(false)
+  const [draftNetwork, setDraftNetwork] = useState<string>()
   const config = runtime.data as Record<string, unknown> | null | undefined
   const nodes = useMemo(
     () => adaptiveNodes(config, proxyView, version.data),
@@ -103,6 +108,9 @@ function NodeList({
       : undefined
   const current = nodes.find((n) => n.node === exit && !n.issue)
   const pin = current ? (saved.data?.pin ?? true) : draftPin
+  const persist = current ? (saved.data?.persist ?? false) : draftPersist
+  const network = draftNetwork ?? (current ? saved.data?.network : '') ?? ''
+  const networkValid = validAdaptiveNetwork(network)
   const busy =
     applying ||
     runtime.isFetching ||
@@ -132,11 +140,22 @@ function NodeList({
     )
   const locked = busy || Boolean(failed) || !profile
 
-  const apply = async (row: Choice, nextPin: boolean) => {
-    if (locked || row.issue || !config) return
+  const apply = async (
+    row: Choice,
+    nextPin: boolean,
+    nextPersist = persist,
+  ) => {
+    if (locked || row.issue || !config || !networkValid) return
     const probe = Boolean(probeCapability(row.protocol))
     if (onApply) {
-      await onApply(profile, row.node, probe, nextPin)
+      await onApply(
+        profile,
+        row.node,
+        probe,
+        nextPin,
+        nextPersist,
+        network.trim(),
+      )
     } else {
       const snapshot = buildAdaptiveTestConfig(config, proxyView, row.node, {
         version: version.data,
@@ -247,6 +266,70 @@ function NodeList({
               }
               label={t('home.components.adaptiveRouting.pin')}
             />
+            <FormControlLabel
+              sx={{
+                ml: -0.75,
+                mr: 0,
+                '& .MuiTypography-root': { fontSize: 13 },
+              }}
+              control={
+                <Switch
+                  size="small"
+                  checked={persist}
+                  disabled={locked || !networkValid}
+                  data-adaptive-action="persist"
+                  onChange={(_, checked) => {
+                    if (current) void apply(current, pin, checked)
+                    else setDraftPersist(checked)
+                  }}
+                />
+              }
+              label={t('home.components.adaptiveRouting.persist')}
+            />
+            <Typography variant="body2" color="text.secondary">
+              {t('home.components.adaptiveRouting.persistDetails')}
+            </Typography>
+            {persist && !current && (
+              <Alert severity="info" sx={{ mt: 1 }}>
+                {t('home.components.adaptiveRouting.persistDraft')}
+              </Alert>
+            )}
+            {persist && (
+              <Stack spacing={1} sx={{ mt: 1 }}>
+                <TextField
+                  size="small"
+                  fullWidth
+                  value={network}
+                  disabled={locked}
+                  error={!networkValid}
+                  autoComplete="off"
+                  label={t('home.components.adaptiveRouting.network')}
+                  placeholder={t(
+                    'home.components.adaptiveRouting.networkAutomatic',
+                  )}
+                  helperText={t(
+                    networkValid
+                      ? 'home.components.adaptiveRouting.networkDetails'
+                      : 'home.components.adaptiveRouting.networkInvalid',
+                  )}
+                  onChange={(event) => setDraftNetwork(event.target.value)}
+                  slotProps={{
+                    htmlInput: { 'data-adaptive-action': 'network' },
+                  }}
+                />
+                {current && network.trim() !== saved.data?.network && (
+                  <Button
+                    variant="outlined"
+                    disabled={locked || !networkValid}
+                    data-adaptive-action="save-network"
+                    onClick={() => void apply(current, pin)}
+                    sx={{ alignSelf: 'flex-start' }}
+                  >
+                    {t('home.components.adaptiveRouting.saveNetwork')}
+                  </Button>
+                )}
+              </Stack>
+            )}
           </Box>
         ) : (
           <Alert severity="info">
@@ -362,7 +445,7 @@ function NodeList({
                   ref={selected ? selectedButton : undefined}
                   data-adaptive-node={row.node}
                   aria-pressed={selected}
-                  disabled={locked}
+                  disabled={locked || !networkValid}
                   title={row.node}
                   onClick={() => choose(row)}
                   sx={{
@@ -497,7 +580,7 @@ function NodeList({
           <Button
             data-adaptive-action={onApply ? 'enable' : 'export'}
             variant="contained"
-            disabled={locked || !pending}
+            disabled={locked || !pending || !networkValid}
             onClick={() => {
               if (!pending) return
               setConfirm(null)

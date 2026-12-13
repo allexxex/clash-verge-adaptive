@@ -60,8 +60,13 @@ export const commands = {
   /**  Reads the saved mode without depending on strict mihomo `/configs` deserialization. */
   getClashMode: () => __TAURI_INVOKE<string | null>('get_clash_mode'),
   takeAdaptiveRequest: () => __TAURI_INVOKE<boolean>('take_adaptive_request'),
+  /**  Return the active profile, independent node and domain pin preference. */
   getAdaptiveSelection: () =>
     __TAURI_INVOKE<[string, string, boolean] | null>('get_adaptive_selection'),
+  getAdaptivePreferences: () =>
+    __TAURI_INVOKE<[string, string, boolean, boolean, string] | null>(
+      'get_adaptive_preferences',
+    ),
   changeClashCore: (clashCore: string) =>
     __TAURI_INVOKE<CommandFailure_Serialize | null>('change_clash_core', {
       clashCore,

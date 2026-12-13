@@ -73,7 +73,7 @@ jobs:
           pnpm test
       - name: Adaptive core behavior and race tests
         working-directory: core
-        run: go test -mod=readonly -tags with_gvisor -race -count=1 ./adapter/outboundgroup ./dns ./tunnel -run 'Destination|Locality'
+        run: go test -mod=readonly -tags with_gvisor -race -count=1 ./adapter/outboundgroup ./component/profile/cachefile ./dns ./tunnel -run 'Destination|Locality'
 
   build:
     needs: plan
@@ -131,6 +131,17 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Compile the included adaptive core and verify resources
         run: node scripts/adaptive-release.mjs prepare ${{ matrix.target }}
+      - name: Verify native network identity and persistence
+        if: matrix.native
+        working-directory: core
+        env:
+          MIHOMO_TEST_DESTINATION_NETWORK: '1'
+        run: go test -mod=readonly -tags with_gvisor -count=1 ./adapter/outboundgroup ./component/profile/cachefile -run Destination
+      - name: Exercise automatic network identity across restarts
+        if: matrix.native
+        env:
+          CVA_AUTO_NETWORK: '1'
+        run: node scripts/adaptive-smoke-core.mjs src-tauri/sidecar/verge-mihomo-adaptive-${{ matrix.target }}${{ runner.os == 'Windows' && '.exe' || '' }}
       - name: Native backend and subscription tests
         if: matrix.native
         run: |

@@ -43,7 +43,7 @@ Historical Windows VM tests for the earlier portable test build exercised real T
 
 The selector measures connection establishment per domain and port. It does not promise lower end-to-end latency or application success. Optional TLS probes use separate connections and require consent. Business payloads are sent only on the selected connection. See [the core design](core/docs/destination-aware-fallback.md) for supported protocols and limits.
 
-The current desktop selection cache is in memory. The core's optional persistent cache requires explicit network configuration and is not automatically enabled by the desktop. Shadowrocket subscription export is under separate development and is not included in this release.
+Enable persistent learning in the Adaptive dialog to retain choices for up to 24 hours. The desktop isolates them by the detected IPv4 gateway network, subscription and selected node configuration. The optional network label adds another boundary. Unknown networks use uncached selection until a complete fingerprint is available. Restored preferences are compared again after ten minutes. This option is off by default. Shadowrocket subscription export is under separate development and is not included in this release.
 
 Automatic application and core updates are disabled for this fork until a dedicated, signed update channel is available. Updates must come from this repository's releases.
 

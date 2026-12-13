@@ -97,12 +97,19 @@ export function useModeControls() {
   })
 
   const activate = useLockFn(
-    async (profile: string, node: string, probe: boolean, pin: boolean) => {
+    async (
+      profile: string,
+      node: string,
+      probe: boolean,
+      pin: boolean,
+      persist: boolean,
+      network: string,
+    ) => {
       if (optimisticMode !== null) return
       setApplying(true)
       try {
         const result = await mutate(
-          () => enableAdaptiveMode(profile, node, probe, pin),
+          () => enableAdaptiveMode(profile, node, probe, pin, persist, network),
           {
             id: 'patch-clash-mode',
             errorNotice: false,
@@ -110,7 +117,13 @@ export function useModeControls() {
         )
         if (!result.ok) return
         setCacheData(['getClashMode'], 'adaptive')
-        setCacheData(['getAdaptiveSelection'], { profile, node, pin })
+        setCacheData(['getAdaptiveSelection'], {
+          profile,
+          node,
+          pin,
+          persist,
+          network,
+        })
         setCacheData<BaseConfig>(['getClashConfig'], (old) =>
           old ? { ...old, mode: 'rule' } : old,
         )

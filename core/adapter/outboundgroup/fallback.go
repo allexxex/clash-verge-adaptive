@@ -18,6 +18,7 @@ type FallbackOption struct {
 	DestinationAware       bool     `group:"destination-aware,omitempty"`
 	DestinationTLSProbe    bool     `group:"destination-tls-probe,omitempty"`
 	DestinationNetwork     string   `group:"destination-network,omitempty"`
+	DestinationNetworkAuto bool     `group:"destination-network-auto,omitempty"`
 	DestinationLocality    bool     `group:"destination-locality,omitempty"`
 	DestinationCDNSuffixes []string `group:"destination-cdn-suffixes,omitempty"`
 	DestinationCDNASNs     []uint32 `group:"destination-cdn-asns,omitempty"`
@@ -185,8 +186,8 @@ func (f *Fallback) Proxies() []C.Proxy {
 
 func NewFallback(option GroupCommonOption, fallbackOption FallbackOption, emptyFallback C.Proxy, providers []P.ProxyProvider) (*Fallback, error) {
 	if fallbackOption.DestinationTLSProbe {
-		if !fallbackOption.DestinationAware || fallbackOption.DestinationNetwork != "" || option.Filter != "" || option.ExcludeFilter != "" || option.ExcludeType != "" {
-			return nil, errors.New("destination-tls-probe requires destination-aware without filters or destination-network")
+		if !fallbackOption.DestinationAware || option.Filter != "" || option.ExcludeFilter != "" || option.ExcludeType != "" {
+			return nil, errors.New("destination-tls-probe requires destination-aware without filters")
 		}
 		if len(providers) != 1 || providers[0].VehicleType() != P.Compatible {
 			return nil, errors.New("destination-tls-probe requires explicit static outbounds")
@@ -215,8 +216,17 @@ func NewFallback(option GroupCommonOption, fallbackOption FallbackOption, emptyF
 		if destinationCandidates(proxies, fallbackOption.DestinationTLSProbe) {
 			f.destination = newDestinationFallback([2]C.Proxy{proxies[0], proxies[1]})
 			f.destination.tlsProbe = fallbackOption.DestinationTLSProbe
-			if fallbackOption.DestinationNetwork != "" {
-				f.destination.disk = newDestinationHistory(option.Name, fallbackOption.DestinationNetwork, f.destination.proxies)
+			if fallbackOption.DestinationNetwork != "" || fallbackOption.DestinationNetworkAuto {
+				network := fallbackOption.DestinationNetwork
+				if f.destination.tlsProbe {
+					network = "tls-probe-v1:" + network
+				}
+				f.destination.disk = newDestinationHistory(option.Name, network, f.destination.proxies)
+				if fallbackOption.DestinationNetworkAuto {
+					f.destination.network = destinationNetworkScope
+					// Start the initial observation before accepting client traffic.
+					destinationNetworks.scope(time.Now(), readDestinationNetwork, 0)
+				}
 			}
 			if fallbackOption.DestinationLocality && (proxies[0].Type() == C.Direct) != (proxies[1].Type() == C.Direct) {
 				f.destination.locality = newDestinationLocality(fallbackOption.DestinationCDNSuffixes, fallbackOption.DestinationCDNASNs)

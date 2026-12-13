@@ -6,6 +6,7 @@
     "decision": {
       "race": "TCP race",
       "cache": "Cached route",
+      "disk-cache": "Restored learned route",
       "correction": "Route corrected after failure",
       "fallback": "Fallback",
       "ipOnly": "IP fallback (no hostname)",

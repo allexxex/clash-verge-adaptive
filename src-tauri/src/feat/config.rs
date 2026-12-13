@@ -36,6 +36,10 @@ pub async fn patch_clash(patch: &Mapping) -> Result<()> {
                 && required_probe.is_none_or(|required| caps.iter().any(|v| v == required)),
             "Unsupported adaptive core"
         );
+        ensure!(
+            !choice.persist || caps.iter().any(|v| v == "destination-persistence-v2"),
+            "This core does not support network-isolated persistent learning"
+        );
         verified = choice.patch()?;
         &verified
     } else {

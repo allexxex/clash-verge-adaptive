@@ -17,6 +17,7 @@ export interface TranslationResources {
         decision: {
           cache: string
           correction: string
+          'disk-cache': string
           fallback: string
           ipOnly: string
           manual: string
@@ -110,12 +111,20 @@ export interface TranslationResources {
           live: string
           loading: string
           locate: string
+          network: string
+          networkAutomatic: string
+          networkDetails: string
+          networkInvalid: string
           nodes: string
           noMatches: string
           none: string
+          persist: string
+          persistDetails: string
+          persistDraft: string
           pin: string
           probeDetails: string
           probeOptIn: string
+          saveNetwork: string
           search: string
           selectToEnable: string
           snapshot: string

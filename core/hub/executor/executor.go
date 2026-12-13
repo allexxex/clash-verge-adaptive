@@ -534,6 +534,9 @@ func Shutdown() {
 	listener.Cleanup()
 	tproxy.CleanupTProxyIPTables()
 	resolver.StoreFakePoolState()
+	if err := outboundgroup.SyncDestinationHistory(2 * time.Second); err != nil {
+		log.Warnln("[CacheFile] destination cache sync failed: %s", err)
+	}
 
 	log.Warnln("Mihomo shutting down")
 }

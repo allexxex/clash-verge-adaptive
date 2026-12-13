@@ -6,6 +6,7 @@
     "decision": {
       "race": "TCP 握手竞速",
       "cache": "缓存命中",
+      "disk-cache": "已恢复本地学习结果",
       "correction": "失败后纠正",
       "fallback": "常规回退",
       "ipOnly": "IP 回退（未识别域名）",

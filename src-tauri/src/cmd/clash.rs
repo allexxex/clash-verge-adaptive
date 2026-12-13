@@ -75,6 +75,27 @@ pub async fn get_adaptive_selection() -> Option<(std::string::String, std::strin
 
 #[tauri::command]
 #[specta::specta]
+pub async fn get_adaptive_preferences() -> Option<(
+    std::string::String,
+    std::string::String,
+    bool,
+    bool,
+    std::string::String,
+)> {
+    let saved = Config::clash().await.data_arc();
+    if saved.get_mode().as_deref() != Some("adaptive") {
+        return None;
+    }
+    let choice = crate::enhance::adaptive::Selection::read(&saved.0).ok()?;
+    let active = Config::profiles().await.data_arc();
+    if active.current.as_ref()?.as_str() != choice.profile {
+        return None;
+    }
+    Some((choice.profile, choice.node, choice.pin, choice.persist, choice.network))
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn change_clash_core(clash_core: std::string::String) -> CmdResult<Option<CommandFailure>> {
     let clash_core: String = clash_core.into();
     logging!(info, Type::Config, "changing core to {clash_core}");

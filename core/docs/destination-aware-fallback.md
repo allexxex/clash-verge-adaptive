@@ -46,13 +46,40 @@ At most eight cold races can be in flight per group.
 
 Set `destination-network` on the group to retain preferences across restarts.
 Use a different label in each network profile, such as `home` and `office`.
-Select the profile that matches the current network. Omitting the label
-keeps preferences in memory. Mihomo scopes persisted choices to the label,
+Select the profile that matches the current network. Omitting both the
+label and automatic detection keeps preferences in memory. Mihomo scopes persisted choices to the label,
 group and configured candidate names, types and endpoints. The local cache
-holds up to 4,096 records across all profiles. A record contains a destination
+holds up to 4,096 records across all profiles. Saved choices expire after
+24 hours. A restored choice is used for at most ten minutes before the paths
+are compared again. A record contains a destination
 digest, an expiration and a candidate index. Expired records are ignored
 on lookup and removed during subsequent writes. The in-memory selector
 continues to work when the cache is unavailable or its write queue is full.
+
+Set `destination-network-auto: true` to add a local network fingerprint to
+both memory and disk keys. The fingerprint uses IPv4 default gateways,
+their existing neighbor MAC addresses, the egress interface identity and
+route priority (the selected default route on macOS).
+No network request is sent to obtain it. The label in `destination-network`
+becomes an additional scope. Windows uses the IP Helper API, macOS uses
+local route and neighbor utilities, and Linux reads procfs.
+
+The core starts a local query when it creates the group. Network observations
+are cached for two seconds. A dial can wait up to 35 ms for a shared refresh.
+If the query has not completed, or no valid identity is available, that
+connection neither reads nor writes a preference. A transition can take
+a few seconds to be observed.
+An in-flight result always belongs to the network observed when its dial
+started. IPv6-only networks and routes without a usable gateway MAC do not
+persist preferences. Different logical networks with identical gateway and
+interface identities need distinct labels.
+
+The desktop adds a digest of the selected subscription, complete node
+configuration and optional label to this scope. Raw destination names and
+network identifiers are not stored by the destination-history bucket.
+Normal shutdown can call `POST /cache/destination/sync` to wait for pending
+writes. The request returns 204 on success and 503 on timeout or write
+failure. Abrupt termination can lose the newest queued records.
 
 ## Local destination hints
 
@@ -89,7 +116,8 @@ its header during a normal dial. A deferred WebSocket handshake is flushed
 without application bytes before the independent TLS probe. Hysteria2 uses a separate QUIC stream for each
 probe and opens a fresh stream for client data if it wins. Closing a losing
 probe leaves the rest of the QUIC session intact. Filters, providers, SMUX, TCP fast
-open, dialer proxies and on-disk history are excluded. The mode is off by
+open and dialer proxies are excluded. On-disk history can be enabled with the
+network options above; TLS-probe records use a separate namespace. The mode is off by
 default. Reloading a new selection starts with an empty in-memory history.
 
 ```yaml
@@ -123,12 +151,16 @@ specific route.
 ## Controller reporting
 
 `GET /version` advertises `destination-aware`, `destination-vless-tls`,
-`destination-vmess-tls` and `destination-hysteria2-tls` in `capabilities`. Require the first and the
+`destination-vmess-tls`, `destination-hysteria2-tls` and
+`destination-persistence-v2` in `capabilities`. Require the first and the
 corresponding transport capability before exporting a probe group.
+Check for `destination-persistence-v2` before enabling network-isolated storage.
 An individual TCP connection in `/connections` may include
 `destinationDecision` alongside its existing `chains`, `rule` and
-`rulePayload`. Values are `race`, `tls-probe`, `cache`, `correction`,
-`manual` or `fallback`. Absence of this field is expected for explicit
+`rulePayload`. Values are `race`, `tls-probe`, `cache`, `disk-cache`, `correction`,
+`manual` or `fallback`. A successful dial using a freshly restored record
+reports `disk-cache`. Subsequent memory hits report `cache`.
+Absence of this field is expected for explicit
 rules, UDP and ordinary groups. Use the chain on the connection for the
 actual exit, as the group's current default can be different.
 

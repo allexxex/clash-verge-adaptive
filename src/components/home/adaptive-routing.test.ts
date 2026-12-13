@@ -9,9 +9,31 @@ import {
   adaptiveNodes,
   buildAdaptiveTestConfig,
   getAdaptiveCandidate,
+  validAdaptiveNetwork,
 } from './adaptive-routing'
 
 const basic = { version: { capabilities: ['destination-aware'] } }
+
+describe('adaptive network labels', () => {
+  it('accepts automatic mode, trims padding and counts UTF-8 bytes', () => {
+    expect(validAdaptiveNetwork('')).toBe(true)
+    expect(validAdaptiveNetwork('  home  ')).toBe(true)
+    expect(validAdaptiveNetwork('家'.repeat(42))).toBe(true)
+    expect(validAdaptiveNetwork('家'.repeat(43))).toBe(false)
+    expect(validAdaptiveNetwork('x'.repeat(129))).toBe(false)
+  })
+
+  it('rejects labels that cannot safely identify a network scope', () => {
+    for (const label of [
+      'home,office',
+      'home\noffice',
+      'a\u0000b',
+      'a\u2028b',
+    ]) {
+      expect(validAdaptiveNetwork(label)).toBe(false)
+    }
+  })
+})
 const advanced = {
   version: { capabilities: ['destination-aware', 'destination-vless-tls'] },
 }
@@ -313,6 +335,17 @@ describe('adaptive test configuration', () => {
       'connections.components.decision.cache',
     )
     expect(getDecisionKey(undefined, '')).toBeUndefined()
+  })
+
+  it('distinguishes restart recovery from an in-memory cache hit', () => {
+    for (const host of ['cdn.test', '', undefined]) {
+      expect(getDecisionKey('disk-cache', host)).toBe(
+        'connections.components.decision.disk-cache',
+      )
+      expect(getDecisionKey('cache', host)).toBe(
+        'connections.components.decision.cache',
+      )
+    }
   })
 
   it('requires independent Hysteria2 core support and TLS consent', () => {
