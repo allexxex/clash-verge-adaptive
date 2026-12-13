@@ -24,7 +24,7 @@ import { openExternalUrl } from '@/utils/open-external-url'
 const SERVICE_PERMISSION_NOTICE =
   'settings.feedback.notifications.clashService.permissionFallback'
 const SERVICE_PERMISSION_GUIDE =
-  'https://clash-verge-rev.github.io/faq/windows.html#service-core-permissions'
+  'https://github.com/allexxex/clash-verge-adaptive/blob/main/docs/BUILD-AND-RELEASE.md#using-and-checking-the-packages'
 const SERVICE_OWNER_NOTICE =
   'settings.feedback.notifications.clashService.appDataNotOwned'
 
