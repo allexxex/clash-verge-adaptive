@@ -11,6 +11,24 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 const local = '127.0.0.1'
 const host = 'desktop-restart.smoke.test'
+const warmup = 'desktop-warmup.smoke.test'
+
+// TCP preserves byte order but can split a UUID across multiple data events.
+async function receiveToken(socket) {
+  const signal = AbortSignal.timeout(10000)
+  let token = ''
+  while (token.length < 36) {
+    const bytes = socket.read()
+    if (!bytes) {
+      if (socket.readableEnded || socket.destroyed) throw new Error('Incomplete echo token')
+      await once(socket, 'readable', { signal })
+      continue
+    }
+    token += bytes.toString('ascii')
+  }
+  assert.equal(token.length, 36)
+  return token
+}
 
 export async function smokeDesktopRestart({ data, launch, proxyPort }) {
   assert(process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted')
@@ -33,15 +51,15 @@ export async function smokeDesktopRestart({ data, launch, proxyPort }) {
     dns.send(answer, from.port, from.address)
   })
   proxy.on('connect', (request, socket, head) => {
-    if (request.url !== host + ':8080' || head.length) return socket.destroy()
+    if (![host + ':8080', warmup + ':8080'].includes(request.url) || head.length) return socket.destroy()
     sockets.add(socket)
     socket.once('close', () => sockets.delete(socket))
     socket.on('error', () => socket.destroy())
     socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
-    socket.once('data', payload => {
-      deliveries.push(payload.toString())
-      socket.write(payload)
-    })
+    receiveToken(socket).then(token => {
+      deliveries.push(token)
+      socket.write(token)
+    }).catch(() => socket.destroy())
   })
   try {
     listener.listen(0, local)
@@ -83,17 +101,10 @@ export async function smokeDesktopRestart({ data, launch, proxyPort }) {
       assert(result.ok, 'Test controller ' + route + ' returned ' + result.status)
       return result.status === 204 ? null : result.json()
     }
-    let scope
-    const exercise = expected => async runtime => {
-      const current = runtime.match(/destination-network:\s*['"]?(verge-v1-[a-f0-9]{64})/)?.[1]
-      assert(current && /destination-network-auto:\s*true/.test(runtime), 'Saved adaptive settings were not applied')
-      assert(runtime.includes(resolver), 'Local test resolver is missing')
-      if (scope) assert.equal(current, scope, 'Scope changed after desktop restart')
-      scope = current
-      await delay(1200)
+    const exchange = async destination => {
       const connection = http.request({
-        method: 'CONNECT', hostname: local, port: proxyPort, path: host + ':8080',
-        headers: { host: host + ':8080' }, agent: false, signal: AbortSignal.timeout(10000),
+        method: 'CONNECT', hostname: local, port: proxyPort, path: destination + ':8080',
+        headers: { host: destination + ':8080' }, agent: false, signal: AbortSignal.timeout(10000),
       })
       const connected = once(connection, 'connect')
       connection.end()
@@ -101,16 +112,37 @@ export async function smokeDesktopRestart({ data, launch, proxyPort }) {
       try {
         assert.equal(response.statusCode, 200)
         const token = randomUUID()
-        const echoed = once(socket, 'data', { signal: AbortSignal.timeout(10000) })
-        socket.write(token)
-        assert.equal((await echoed)[0].toString(), token)
+        const echoed = receiveToken(socket)
+        socket.write(token.slice(0, 8))
+        await delay(15)
+        socket.write(token.slice(8))
+        assert.equal(await echoed, token)
         assert.deepEqual(deliveries.splice(0), [token])
-        const rows = (await api('/connections')).connections.filter(row => row.metadata.host === host)
+        const rows = (await api('/connections')).connections.filter(row =>
+          row.metadata.host === destination && Number(row.metadata.sourcePort) === socket.localPort)
         assert.equal(rows.length, 1)
-        assert.equal(rows[0].destinationDecision, expected)
         assert.deepEqual(rows[0].chains.toSorted(), ['Fixture', 'VERGE-ADAPTIVE'])
-        await api('/cache/destination/sync', 'POST')
+        return rows[0].destinationDecision
       } finally { socket.destroy() }
+    }
+    let scope
+    const exercise = expected => async runtime => {
+      const current = runtime.match(/destination-network:\s*['"]?(verge-v1-[a-f0-9]{64})/)?.[1]
+      assert(current && /destination-network-auto:\s*true/.test(runtime), 'Saved adaptive settings were not applied')
+      assert(runtime.includes(resolver), 'Local test resolver is missing')
+      if (scope) assert.equal(current, scope, 'Scope changed after desktop restart')
+      scope = current
+      // Only retry a separate readiness host. The actual target gets one request.
+      const deadline = Date.now() + 15000
+      for (;;) {
+        const decision = await exchange(warmup)
+        if (decision === 'cache' || decision === 'disk-cache') break
+        assert.equal(decision, 'race')
+        assert(Date.now() < deadline, 'No stable network identity observed')
+        await delay(250)
+      }
+      assert.equal(await exchange(host), expected)
+      await api('/cache/destination/sync', 'POST')
       console.log('Portable desktop persisted selection and reported', expected)
     }
     await launch(exercise('race'))
