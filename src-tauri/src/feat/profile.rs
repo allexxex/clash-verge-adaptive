@@ -107,6 +107,11 @@ async fn follow_group_selection(group_name: &str) -> Option<std::string::String>
 
 pub async fn switch_proxy_node(group_name: &str, proxy_name: &str, unfix: bool) -> Result<()> {
     let mihomo = handle::Handle::mihomo();
+    let active = Config::clash().await.data_arc();
+    anyhow::ensure!(
+        active.get_mode().as_deref() != Some("adaptive"),
+        "Select the adaptive node in Adaptive mode"
+    );
     let auto_close = Config::verge().await.data_arc().auto_close_connection.unwrap_or(false);
     let previous_proxy = if auto_close {
         match mihomo.get_proxy_by_name(group_name).await {
@@ -142,7 +147,7 @@ pub async fn switch_proxy_node(group_name: &str, proxy_name: &str, unfix: bool) 
             "Failed to persist proxy selection for {group_name}: {error:#}"
         );
     }
-    let mut stale_proxies: Vec<_> = previous_proxy.into_iter().collect();
+    let mut stale_proxies: Vec<_> = previous_proxy.filter(|_| auto_close).into_iter().collect();
     if !unfix
         && let Some(followed) = follow_group_selection(group_name).await
         && auto_close

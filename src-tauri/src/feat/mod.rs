@@ -1,3 +1,4 @@
+mod adaptive_preflight;
 mod backup;
 mod clash;
 mod config;

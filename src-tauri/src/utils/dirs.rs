@@ -9,12 +9,12 @@ use std::{
 use tauri::Manager as _;
 
 #[cfg(not(debug_assertions))]
-pub static APP_ID: &str = "io.github.clash-verge-rev.clash-verge-rev";
+pub static APP_ID: &str = "io.github.clash-verge-rev.adaptive.local";
 #[cfg(not(debug_assertions))]
-pub static BACKUP_DIR: &str = "clash-verge-rev-backup";
+pub static BACKUP_DIR: &str = "clash-verge-adaptive-backup";
 
 #[cfg(debug_assertions)]
-pub static APP_ID: &str = "io.github.clash-verge-rev.clash-verge-rev.dev";
+pub static APP_ID: &str = "io.github.clash-verge-rev.adaptive.local.dev";
 #[cfg(debug_assertions)]
 pub static BACKUP_DIR: &str = "clash-verge-rev-backup-dev";
 
@@ -24,11 +24,31 @@ pub static PROFILE_YAML: &str = "profiles.yaml";
 /// Marks that the one-shot raise of too-short auto-update intervals has already run.
 pub static UPDATE_INTERVAL_MIGRATED: &str = ".update-interval-migrated";
 
-/// Uses the same platform data resolver as Tauri, including before its handle exists.
+/// Resolve the profile root before singleton and owner checks as well as after setup.
 pub fn app_home_dir() -> Result<PathBuf> {
+    static PORTABLE_ROOT: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| {
+        let exe = std::env::current_exe().ok()?;
+        let root = portable_root(&exe, cfg!(target_os = "macos"))?;
+        root.join("portable.flag").is_file().then(|| root.join("data"))
+    });
+    if let Some(root) = PORTABLE_ROOT.as_ref() {
+        return Ok(root.clone());
+    }
     ::dirs::data_dir()
         .map(|root| root.join(APP_ID))
         .ok_or_else(|| anyhow::anyhow!("Failed to get the app home directory"))
+}
+
+fn portable_root(executable: &Path, macos: bool) -> Option<&Path> {
+    if macos {
+        // Keep writable user data outside the signed application bundle.
+        executable
+            .ancestors()
+            .find(|p| p.extension().is_some_and(|s| s == "app"))?
+            .parent()
+    } else {
+        executable.parent()
+    }
 }
 
 pub fn preinit_app_data_dir() -> Result<PathBuf> {
@@ -220,9 +240,9 @@ fn sidecar_ipc_path_for(
     let root = std::ffi::CStr::from_bytes_until_nul(&buffer)
         .map_err(|_| anyhow::anyhow!("macOS per-user temporary directory is not NUL-terminated"))?;
     #[cfg(debug_assertions)]
-    let filename = "verge-mihomo-dev.sock";
+    let filename = "verge-adaptive-dev.sock";
     #[cfg(not(debug_assertions))]
-    let filename = "verge-mihomo.sock";
+    let filename = "verge-adaptive.sock";
     let path = PathBuf::from(OsStr::from_bytes(root.to_bytes())).join(filename);
 
     let path_len = path.as_os_str().as_bytes().len();
@@ -245,7 +265,7 @@ fn sidecar_ipc_path_for(_app_root: &std::path::Path, identity: &clash_verge_serv
 fn sidecar_pipe_name(identity: &clash_verge_service_ipc::OwnerIdentity, is_dev: bool) -> String {
     let flavor = if is_dev { "dev" } else { "release" };
     format!(
-        r"\\.\pipe\verge-mihomo-sidecar-{flavor}-{}",
+        r"\\.\pipe\verge-mihomo-adaptive-local-{flavor}-{}",
         clash_verge_service_ipc::owner_key(identity)
     )
 }
@@ -286,9 +306,9 @@ mod ipc_tests {
         assert!(!path.starts_with(app_root));
         assert!(path.as_os_str().as_bytes().len() < 104);
         #[cfg(debug_assertions)]
-        assert_eq!(path.file_name(), Some(OsStr::new("verge-mihomo-dev.sock")));
+        assert_eq!(path.file_name(), Some(OsStr::new("verge-adaptive-dev.sock")));
         #[cfg(not(debug_assertions))]
-        assert_eq!(path.file_name(), Some(OsStr::new("verge-mihomo.sock")));
+        assert_eq!(path.file_name(), Some(OsStr::new("verge-adaptive.sock")));
         assert_eq!(path, sidecar_ipc_path_for(Path::new("/different/root"), &identity)?);
         assert!(path.parent().is_some_and(Path::is_dir));
         Ok(())
@@ -311,7 +331,7 @@ mod ipc_tests {
         assert_eq!(
             path,
             Path::new(&format!(
-                r"\\.\pipe\verge-mihomo-sidecar-{}-{}",
+                r"\\.\pipe\verge-mihomo-adaptive-local-{}-{}",
                 if cfg!(debug_assertions) { "dev" } else { "release" },
                 clash_verge_service_ipc::owner_key(&identity)
             ))
@@ -349,11 +369,26 @@ mod windows_pipe_name_tests {
 
         assert_eq!(
             sidecar_pipe_name(&identity, false),
-            format!(r"\\.\pipe\verge-mihomo-sidecar-release-{owner_key}")
+            format!(r"\\.\pipe\verge-mihomo-adaptive-local-release-{owner_key}")
         );
         assert_eq!(
             sidecar_pipe_name(&identity, true),
-            format!(r"\\.\pipe\verge-mihomo-sidecar-dev-{owner_key}")
+            format!(r"\\.\pipe\verge-mihomo-adaptive-local-dev-{owner_key}")
         );
+    }
+}
+
+#[cfg(test)]
+mod adaptive_portable_tests {
+    use super::portable_root;
+    use std::path::Path;
+
+    #[test]
+    fn portable_data_lives_beside_the_executable_or_application_bundle() {
+        let executable = Path::new("release/bin/clash-verge-adaptive");
+        assert_eq!(portable_root(executable, false), Some(Path::new("release/bin")));
+        let app = Path::new("release/Clash Verge Adaptive.app/Contents/MacOS/clash-verge-adaptive");
+        assert_eq!(portable_root(app, true), Some(Path::new("release")));
+        assert_eq!(portable_root(executable, true), None);
     }
 }

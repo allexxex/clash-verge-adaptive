@@ -169,6 +169,7 @@ const ProxyGroupHeader = (props: RenderProps) => {
       block="tools"
       sx={{
         flex: '1 1 auto',
+        minWidth: headState?.textState ? 460 : 'max-content',
         justifyContent: toolsOnLeft ? 'start' : 'end',
         mr: toolsOnLeft ? 2 : 0,
       }}
@@ -209,8 +210,8 @@ const ProxyGroupHeader = (props: RenderProps) => {
           onHeadState?.(group.name, { open: !headState?.open })
         }}
       >
-        <Box sx={{ width: '100%' }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', width: '100%' }}>
+        <Box sx={{ width: '100%', container: 'proxy-row / inline-size' }}>
+          <Box className="proxy-group-row">
             {toolsOnLeft ? toolsBlock : nameBlock}
             {toolsOnLeft ? nameBlock : toolsBlock}
             {headState?.open ? <ExpandLessRounded /> : <ExpandMoreRounded />}
@@ -315,6 +316,7 @@ export const ProxyRender = memo(function ProxyRender(props: RenderProps) {
 })
 
 const StyledPrimary = styled('span')`
+  display: block;
   font-size: 16px;
   font-weight: 700;
   line-height: 1.5;

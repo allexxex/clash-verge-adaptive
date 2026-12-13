@@ -2,6 +2,7 @@ node_modules
 .pnpm-store
 .DS_Store
 dist
+dist-release/
 dist-ssr
 *.local
 update.json

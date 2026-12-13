@@ -16,7 +16,8 @@ export default defineConfig({
       renderLegacyChunks: false,
       // Auto-detected from the emitted bundle, dependencies included,
       // so post-Safari-14 APIs never depend on extending a manual list.
-      modernPolyfills: true,
+      modernPolyfills:
+        process.env.VERGE_PORTABLE_WINDOWS === '1' ? ['stable/index.js'] : true,
       additionalModernPolyfills: [
         path.resolve('./src/polyfills/matchMedia.js'),
         path.resolve('./src/polyfills/WeakRef.js'),

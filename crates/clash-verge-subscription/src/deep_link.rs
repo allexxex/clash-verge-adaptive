@@ -8,7 +8,7 @@ pub struct SubscriptionLink<'a> {
 }
 
 pub fn decode_subscription_link(link: &Url) -> Option<SubscriptionLink<'_>> {
-    if !matches!(link.scheme(), "clash" | "clash-verge") {
+    if !matches!(link.scheme(), "clash" | "clash-verge" | "clash-verge-adaptive") {
         return None;
     }
 
@@ -80,5 +80,19 @@ mod tests {
         let link = decode_subscription_link(&encoded).expect("double-encoded subscription link");
         assert_eq!(link.url, "https://example.invalid/sub");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod adaptive_tests {
+    use super::decode_subscription_link;
+    use url::Url;
+
+    #[test]
+    fn independent_scheme_preserves_the_subscription_url() {
+        let url = Url::parse("clash-verge-adaptive://install-config?url=https%3A%2F%2Fexample.test%2Fprofile")
+            .expect("test URL");
+        let decoded = decode_subscription_link(&url).expect("independent scheme");
+        assert_eq!(decoded.url, "https://example.test/profile");
     }
 }

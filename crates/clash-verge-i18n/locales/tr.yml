@@ -59,6 +59,7 @@ tray:
   ruleMode: Kural Modu
   globalMode: Küresel Mod
   directMode: Doğrudan Mod
+  adaptiveMode: Uyarlanabilir mod
   outboundModes: Giden Modlar
   rule: Kural
   direct: Doğrudan

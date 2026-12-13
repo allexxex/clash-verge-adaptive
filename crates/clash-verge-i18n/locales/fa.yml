@@ -59,6 +59,7 @@ tray:
   ruleMode: حالت قوانین
   globalMode: حالت سراسری
   directMode: حالت مستقیم
+  adaptiveMode: حالت تطبیقی
   outboundModes: حالت‌های خروجی
   rule: قانون
   direct: مستقیم

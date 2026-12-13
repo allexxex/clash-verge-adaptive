@@ -22,6 +22,7 @@ use anyhow::Result;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{
     AppHandle, Wry,
@@ -33,6 +34,14 @@ mod menu_def;
 #[cfg(target_os = "macos")]
 mod speed_task;
 use menu_def::{MenuIds, MenuTexts};
+
+// The tray can restore a destroyed WebView. Keep a single pending action
+// until the new renderer has mounted its event bus and can show the dialog.
+static OPEN_ADAPTIVE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn take_adaptive_request() -> bool {
+    OPEN_ADAPTIVE.swap(false, Ordering::AcqRel)
+}
 
 // TODO: 是否需要将可变菜单抽离存储起来，后续直接更新对应菜单实例，无需重新创建菜单(待考虑)
 
@@ -347,7 +356,7 @@ impl Tray {
         let reassembled_version = *TOOLTIP_VERSION;
 
         let tooltip = format!(
-            "Clash Verge {}\n{}: {}\n{}: {}\n{}: {}",
+            "Clash Verge Adaptive · Plus {}\n{}: {}\n{}: {}\n{}: {}",
             reassembled_version,
             sys_proxy_text,
             switch_str(system_proxy),
@@ -675,10 +684,20 @@ fn build_tray_menu(
         hotkeys.get("clash_mode_direct").copied(),
     )?;
 
+    let adaptive_mode = &CheckMenuItem::with_id(
+        app_handle,
+        MenuIds::ADAPTIVE_MODE,
+        &texts.adaptive_mode,
+        true,
+        current_proxy_mode == "adaptive",
+        None::<&str>,
+    )?;
+
     let outbound_modes = if show_outbound_modes_inline {
         None
     } else {
         let current_mode_text = match current_proxy_mode {
+            "adaptive" => texts.adaptive_mode.clone(),
             "global" => clash_verge_i18n::t!("tray.global"),
             "direct" => clash_verge_i18n::t!("tray.direct"),
             _ => clash_verge_i18n::t!("tray.rule"),
@@ -693,6 +712,7 @@ fn build_tray_menu(
                 rule_mode as &dyn IsMenuItem<Wry>,
                 global_mode as &dyn IsMenuItem<Wry>,
                 direct_mode as &dyn IsMenuItem<Wry>,
+                adaptive_mode as &dyn IsMenuItem<Wry>,
             ],
         )?)
     };
@@ -821,6 +841,7 @@ fn build_tray_menu(
             rule_mode as &dyn IsMenuItem<Wry>,
             global_mode as &dyn IsMenuItem<Wry>,
             direct_mode as &dyn IsMenuItem<Wry>,
+            adaptive_mode as &dyn IsMenuItem<Wry>,
         ]);
     } else if let Some(ref outbound_modes) = outbound_modes {
         menu_items.push(outbound_modes);
@@ -924,6 +945,19 @@ fn on_menu_event(_: &AppHandle, event: MenuEvent) {
                     logging!(info, Type::ProxyMode, "Switch Proxy Mode To: {}", final_mode);
                     let _ = feat::change_clash_mode(final_mode.into()).await;
                 }
+            }
+            MenuIds::ADAPTIVE_MODE => {
+                use crate::core::notification::{FrontendEvent, NotificationSystem};
+                OPEN_ADAPTIVE.store(true, Ordering::Release);
+                if !lightweight::exit_lightweight_mode().await {
+                    WindowManager::show_main_window().await;
+                }
+                if let Some(handle) = crate::APP_HANDLE.get() {
+                    NotificationSystem::send_event(handle.clone(), FrontendEvent::AdaptiveRequested);
+                }
+                // A check menu item toggles itself on click. Keep the actual
+                // selection until the user confirms the requested change.
+                Tray::global().update_menu_and_icon().await;
             }
             MenuIds::DASHBOARD => {
                 logging!(info, Type::Tray, "托盘菜单点击: 打开窗口");

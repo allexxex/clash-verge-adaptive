@@ -1,0 +1,216 @@
+name: Adaptive cross-platform release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a prerelease only after every build and verification succeeds
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: adaptive-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '2'
+  HUSKY: '0'
+  RUST_BACKTRACE: short
+
+jobs:
+  checks:
+    name: Source tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26.15.0'
+          cache: pnpm
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: core/go.sum
+      - run: pnpm install --frozen-lockfile
+      - name: Release gate regression tests
+        run: node --test scripts/adaptive-release.test.mjs
+      - name: Frontend type and behavior tests
+        run: |
+          pnpm typecheck
+          pnpm test
+      - name: Adaptive core behavior and race tests
+        working-directory: core
+        run: go test -mod=readonly -tags with_gvisor -race -count=1 ./adapter/outboundgroup ./dns ./tunnel -run 'Destination|Locality'
+
+  build:
+    name: Package ${{ matrix.target }}
+    needs: checks
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            native-tests: true
+          - os: windows-latest
+            target: aarch64-pc-windows-msvc
+            native-tests: false
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            native-tests: true
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            native-tests: true
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            native-tests: true
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            native-tests: true
+          - os: ubuntu-22.04
+            target: armv7-unknown-linux-gnueabihf
+            native-tests: false
+            deb-arch: armhf
+            gcc-arch: arm-linux-gnueabihf
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26.15.0'
+          cache: pnpm
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: core/go.sum
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot, 2026-12-13
+        with:
+          toolchain: '1.100.1'
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: adaptive-${{ matrix.target }}
+          cache-on-failure: true
+      - name: Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf rpm
+      - name: Linux ARM cross dependencies
+        if: matrix.deb-arch != ''
+        env:
+          DEB_ARCH: ${{ matrix.deb-arch }}
+          GCC_ARCH: ${{ matrix.gcc-arch }}
+        run: |
+          sudo sed -i -E 's/^deb (http|https)/deb [arch=amd64] \1/' /etc/apt/sources.list
+          printf 'deb [arch=%s] http://ports.ubuntu.com/ubuntu-ports jammy main universe multiverse restricted\n' "$DEB_ARCH" | sudo tee /etc/apt/sources.list.d/adaptive-cross.list
+          printf 'deb [arch=%s] http://ports.ubuntu.com/ubuntu-ports jammy-updates main universe multiverse restricted\n' "$DEB_ARCH" | sudo tee -a /etc/apt/sources.list.d/adaptive-cross.list
+          printf 'deb [arch=%s] http://ports.ubuntu.com/ubuntu-ports jammy-security main universe multiverse restricted\n' "$DEB_ARCH" | sudo tee -a /etc/apt/sources.list.d/adaptive-cross.list
+          sudo dpkg --add-architecture "$DEB_ARCH"
+          sudo apt-get update
+          sudo apt-get install -y "gcc-$GCC_ARCH" "g++-$GCC_ARCH" "libwebkit2gtk-4.1-dev:$DEB_ARCH" "libayatana-appindicator3-dev:$DEB_ARCH" "librsvg2-dev:$DEB_ARCH" "libssl-dev:$DEB_ARCH"
+          echo "PKG_CONFIG_ALLOW_CROSS=1" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_SYSROOT_DIR=/" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_LIBDIR=/usr/lib/$GCC_ARCH/pkgconfig:/usr/share/pkgconfig" >> "$GITHUB_ENV"
+      - run: pnpm install --frozen-lockfile
+      - name: Compile the included adaptive core and verify resources
+        run: node scripts/adaptive-release.mjs prepare ${{ matrix.target }}
+      - name: Native backend adaptive tests
+        if: matrix.native-tests
+        run: |
+          pnpm web:build
+          cargo test --locked -p clash-verge --lib --features split-desktop adaptive
+      - name: Build application and installers
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        run: pnpm tauri build --target ${{ matrix.target }} --features split-desktop -- --locked
+      - name: Assemble and verify portable package
+        run: node scripts/adaptive-release.mjs package ${{ matrix.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ matrix.target }}
+          path: dist-release/${{ matrix.target }}/*
+          if-no-files-found: error
+          retention-days: 14
+
+  verify:
+    name: Verify complete release
+    needs: [checks, build]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26.15.0'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: dist-release
+      - name: Verify all seven architectures and every downloaded byte
+        run: node scripts/adaptive-release.mjs verify dist-release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-checksums
+          path: dist-release/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish:
+    name: Publish verified prerelease
+    if: inputs.publish
+    needs: [checks, build, verify]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26.15.0'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: dist-release
+      - run: node scripts/adaptive-release.mjs verify dist-release
+      - name: Publish to this repository only
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(node -p 'JSON.parse(require("fs").readFileSync("package.json")).version')
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::Release $tag already exists. Bump the version instead of replacing published bytes."
+            exit 1
+          fi
+          cat > release-notes.md <<EOF
+          Experimental Clash Verge Adaptive build from commit $GITHUB_SHA.
+
+          The workflow completed frontend tests, adaptive core tests with Go's race detector, native adaptive backend tests on Windows x64, both macOS architectures and Linux x64/ARM64, and builds for all seven target architectures. Each portable archive and its included core/resources passed integrity checks.
+
+          Cross compilation and unit tests do not establish live TUN behavior on every platform or compatibility with your proxy provider. Inspect the workflow logs and test in an isolated environment before replacing a daily client. This release does not include Shadowrocket rule subscriptions.
+
+          Windows installers use the WebView2 bootstrapper. No fixed WebView2 runtime is bundled. macOS builds use ad-hoc signing without Apple notarization. Linux portable packages require the system GTK/WebKit libraries.
+
+          The adaptive mode chooses only DIRECT or the node explicitly selected in this client. Existing upstream Clash installations use separate application data and executables.
+
+          Source and build instructions are included in this repository. SHA256SUMS.txt covers every downloadable package.
+          EOF
+          gh release create "$tag" --target "$GITHUB_SHA" --title "Clash Verge Adaptive $version" --notes-file release-notes.md --draft --prerelease
+          find dist-release -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.tar.gz' \) -print0 | xargs -0 gh release upload "$tag"
+          gh release upload "$tag" dist-release/SHA256SUMS.txt
+          gh release edit "$tag" --draft=false --prerelease

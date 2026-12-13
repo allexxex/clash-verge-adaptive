@@ -59,6 +59,7 @@ tray:
   ruleMode: 规则模式
   globalMode: 全局模式
   directMode: 直连模式
+  adaptiveMode: 自适应
   outboundModes: 出站模式
   rule: 规则
   direct: 直连

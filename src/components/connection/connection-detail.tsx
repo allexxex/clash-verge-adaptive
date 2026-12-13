@@ -8,6 +8,7 @@ import { closeConnection } from 'tauri-plugin-mihomo-api'
 import { useProfiles } from '@/hooks/use-profiles'
 import parseTraffic from '@/utils/parse-traffic'
 
+import { getDecisionKey } from './connection-row-view'
 import {
   getConnectionRuleTargets,
   type ConnectionRuleKind,
@@ -131,6 +132,7 @@ const InnerConnectionDetail = ({
   const theme = useTheme()
   const chains = [...data.chains].reverse().join(' / ')
   const rule = rulePayload ? `${data.rule}(${rulePayload})` : data.rule
+  const decision = getDecisionKey(data.destinationDecision, metadata.host)
   const hostAddress =
     metadata.host || metadata.destinationIP || metadata.remoteDestination
   const host = `${hostAddress}:${metadata.destinationPort}`
@@ -150,17 +152,20 @@ const InnerConnectionDetail = ({
     },
     {
       label: t('connections.components.fields.dlSpeed'),
-      value: parseTraffic(data.curDownload ?? -1).join(' ') + '/s',
+      value: `${parseTraffic(data.curDownload ?? -1).join(' ')}/s`,
     },
     {
       label: t('connections.components.fields.ulSpeed'),
-      value: parseTraffic(data.curUpload ?? -1).join(' ') + '/s',
+      value: `${parseTraffic(data.curUpload ?? -1).join(' ')}/s`,
     },
     {
       label: t('connections.components.fields.chains'),
       value: chains,
     },
-    { label: t('connections.components.fields.rule'), value: rule },
+    {
+      label: t('connections.components.fields.rule'),
+      value: decision ? `${rule} · ${t(decision)}` : rule,
+    },
     {
       label: t('connections.components.fields.process'),
       value: `${metadata.process ?? ''}${metadata.processPath ? `(${metadata.processPath})` : ''}`,

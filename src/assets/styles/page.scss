@@ -48,3 +48,95 @@
     }
   }
 }
+
+.proxy-group-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+// Measure the actual row, which also accounts for the sidebar and scrollbars.
+@mixin stack-proxy-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+
+  [data-proxy-group-block='name'] {
+    grid-area: 1 / 1;
+  }
+
+  [data-proxy-group-block='tools'] {
+    grid-area: 2 / 1 / auto / -1;
+    min-width: 0;
+    margin: 0;
+  }
+
+  .proxy-group-actions {
+    min-width: 0;
+    margin: 0;
+    justify-content: space-between;
+    gap: 0;
+  }
+}
+
+@container proxy-row (max-width: 620px) {
+  .proxy-group-row:has(input) {
+    @include stack-proxy-tools;
+  }
+}
+
+@container proxy-row (max-width: 435px) {
+  .proxy-group-row {
+    @include stack-proxy-tools;
+
+    .proxy-group-actions:has(input) {
+      height: auto;
+      flex-wrap: wrap;
+      row-gap: 4px;
+
+      > :has(input) {
+        order: 1;
+        flex: 0 0 100%;
+        min-width: 0;
+      }
+    }
+  }
+}
+
+// Keep the four choices together at the minimum window width.
+@media (max-width: 880px) {
+  .proxy-mode-toolbar .proxy-mode-action {
+    min-width: 32px;
+    margin-inline: 0;
+    padding-inline: 5px;
+
+    .MuiButton-startIcon {
+      margin: 0;
+    }
+
+    .proxy-mode-action-label {
+      display: none;
+    }
+  }
+}
+
+@media (max-width: 690px) {
+  .base-page > header:has(.proxy-mode-toolbar) {
+    position: relative;
+    flex-basis: 90px;
+    padding: 8px 12px 44px;
+
+    .proxy-mode-options {
+      position: absolute;
+      bottom: 8px;
+      right: 12px;
+      left: 12px;
+
+      > button {
+        flex: 1 1 auto;
+        min-width: 0;
+        padding-inline: 3px;
+        font-size: 12px;
+      }
+    }
+  }
+}

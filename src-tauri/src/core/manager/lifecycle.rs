@@ -11,9 +11,13 @@ use std::{mem::DropGuard, path::Path};
 use tauri_plugin_clash_verge_sysinfo::is_current_app_handle_admin;
 use tristr::alias::String;
 
+const fn tun_requires_service(tun_enabled: bool, is_admin: bool) -> bool {
+    tun_enabled && !is_admin
+}
+
 #[cfg(any(target_os = "windows", test))]
 const fn should_wait_for_service(tun_enabled: bool, service_ready: bool, is_admin: bool) -> bool {
-    tun_enabled && !service_ready && !is_admin
+    tun_requires_service(tun_enabled, is_admin) && !service_ready
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -390,12 +394,6 @@ impl CoreManager {
             if !can_allow_sidecar_for_session(&mode, &status) {
                 anyhow::bail!("Sidecar continuation is not allowed from {mode:?} / {status:?}");
             }
-            #[cfg(target_os = "windows")]
-            if matches!(*mode, RunningMode::NotRunning) {
-                clash_verge_service_ipc::execution::check_sidecar_available()
-                    .await
-                    .map_err(super::state::explain_core_occupancy)?;
-            }
             if !matches!(status, ServiceStatus::SidecarAllowed) {
                 SERVICE_MANAGER.allow_sidecar_for_session()?;
             }
@@ -648,27 +646,9 @@ impl CoreManager {
         }
 
         let result = match startup {
-            StartupDecision::Service => {
-                #[cfg(target_os = "windows")]
-                {
-                    run_service_start_with_sidecar_fallback(
-                        || self.start_core_by_service(),
-                        || async {
-                            clash_verge_service_ipc::execution::check_sidecar_available()
-                                .await
-                                .map_err(super::state::explain_core_occupancy)
-                        },
-                        |error| self.start_sidecar_after_service_failure(error),
-                        |reason| {
-                            crate::core::runstate::RUN_STATE
-                                .observe(crate::core::runstate::ServiceHealth::Unavailable(reason));
-                        },
-                    )
-                    .await
-                }
-                #[cfg(not(target_os = "windows"))]
-                self.start_core_by_service().await
-            }
+            StartupDecision::Service => Err(anyhow::anyhow!(
+                "System service execution is disabled in this distribution"
+            )),
             StartupDecision::Sidecar => self.start_core_by_sidecar().await,
             StartupDecision::Wait => Ok(()),
         };
@@ -697,17 +677,6 @@ impl CoreManager {
             ServiceHealth::VersionMismatch => "registered service is unavailable or incompatible".to_owned(),
             _ => return Ok(()),
         };
-        if let Err(error) = clash_verge_service_ipc::execution::check_sidecar_available()
-            .await
-            .map_err(super::state::explain_core_occupancy)
-        {
-            logging!(
-                warn,
-                Type::Core,
-                "Service unavailable ({reason}); Sidecar fallback withheld: {error:#}"
-            );
-            return Ok(());
-        }
         self.start_sidecar_after_service_failure(anyhow::anyhow!(reason)).await
     }
 
@@ -827,7 +796,10 @@ impl CoreManager {
         #[cfg(target_os = "windows")]
         self.wait_for_service_if_needed().await;
 
-        let service_required = Config::verge().await.latest_arc().enable_tun_mode.unwrap_or(false);
+        let service_required = tun_requires_service(
+            Config::verge().await.latest_arc().enable_tun_mode.unwrap_or(false),
+            crate::core::runstate::RUN_STATE.state().is_admin,
+        );
         if service_required
             && matches!(SERVICE_MANAGER.current().await, ServiceStatus::NotInstalled)
             && SERVICE_MANAGER.require_install_for_session().is_err()
@@ -879,7 +851,7 @@ mod tests {
         CoreManager, ProxyRestoreExpectation, ProxyStopIntent, StartupDecision, can_allow_sidecar_for_session,
         run_controlled_stop_transition, run_core_replacement_transition, run_core_start_transition,
         run_ready_core_start_transition, run_service_config_replacement_transition, run_sidecar_termination_transition,
-        run_uninstall_transition, should_wait_for_service, startup_decision,
+        run_uninstall_transition, should_wait_for_service, startup_decision, tun_requires_service,
     };
     use crate::core::{manager::RunningMode, service::ServiceStatus};
     use parking_lot::Mutex;
@@ -1374,6 +1346,26 @@ mod tests {
         assert!(!should_wait_for_service(true, false, true));
         assert!(!should_wait_for_service(true, true, false));
         assert!(!should_wait_for_service(false, false, false));
+    }
+
+    #[test]
+    fn elevated_tun_restart_does_not_require_an_absent_service() {
+        for (tun_enabled, is_admin, expected) in [
+            (true, true, StartupDecision::Sidecar),
+            (true, false, StartupDecision::Wait),
+            (false, true, StartupDecision::Sidecar),
+            (false, false, StartupDecision::Sidecar),
+        ] {
+            let service_required = tun_requires_service(tun_enabled, is_admin);
+            assert_eq!(
+                startup_decision(&ServiceStatus::NotInstalled, service_required),
+                expected
+            );
+            assert_eq!(
+                startup_decision(&ServiceStatus::Ready, service_required),
+                StartupDecision::Service
+            );
+        }
     }
 
     #[test]

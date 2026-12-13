@@ -8,6 +8,7 @@ export interface ConnectionRowView {
   type: string
   chains: string
   rule: string
+  destinationDecision?: string
   time: string
   source: string
   destination: string
@@ -70,6 +71,21 @@ export const getConnectionRule = (connection: IConnectionsItem) => {
   return rulePayload ? `${connection.rule}(${rulePayload})` : connection.rule
 }
 
+export const getDecisionKey = (decision?: string, host?: string) => {
+  if (decision === 'fallback' && !host) {
+    return 'connections.components.decision.ipOnly' as const
+  }
+  switch (decision) {
+    case 'race':
+    case 'cache':
+    case 'correction':
+    case 'fallback':
+    case 'manual':
+    case 'tls-probe':
+      return `connections.components.decision.${decision}` as const
+  }
+}
+
 export const getConnectionSource = (connection: IConnectionsItem) => {
   const { metadata } = connection
   return `${metadata.sourceIP}:${metadata.sourcePort}`
@@ -95,6 +111,7 @@ export const createConnectionRowView = (connection: IConnectionsItem) => {
     type: connection.metadata.type,
     chains: formatConnectionChains(connection.chains),
     rule: getConnectionRule(connection),
+    destinationDecision: connection.destinationDecision,
     time: connection.start,
     source: getConnectionSource(connection),
     destination: getConnectionDestination(connection),

@@ -14,6 +14,15 @@ export interface TranslationResources {
           dragHandle: string
           title: string
         }
+        decision: {
+          cache: string
+          correction: string
+          fallback: string
+          ipOnly: string
+          manual: string
+          race: string
+          'tls-probe': string
+        }
         fields: {
           chains: string
           destination: string
@@ -75,6 +84,45 @@ export interface TranslationResources {
     }
     home: {
       components: {
+        adaptiveRouting: {
+          available: string
+          blocked: string
+          cancel: string
+          candidates: string
+          change: string
+          clear: string
+          close: string
+          empty: string
+          enable: string
+          export: string
+          exportOnly: string
+          issues: {
+            chained: string
+            incompatibleCore: string
+            missingDefinition: string
+            missingProbe: string
+            nameConflict: string
+            noSelection: string
+            probeConsent: string
+            unsupportedProtocol: string
+            unsupportedTransport: string
+          }
+          live: string
+          loading: string
+          locate: string
+          nodes: string
+          noMatches: string
+          none: string
+          pin: string
+          probeDetails: string
+          probeOptIn: string
+          search: string
+          selectToEnable: string
+          snapshot: string
+          switch: string
+          title: string
+          unavailable: string
+        }
         clashInfo: {
           fields: {
             coreVersion: string
@@ -87,6 +135,7 @@ export interface TranslationResources {
         }
         clashMode: {
           descriptions: {
+            adaptive: string
             direct: string
             global: string
             rule: string
@@ -95,6 +144,7 @@ export interface TranslationResources {
             communication: string
           }
           labels: {
+            adaptive: string
             direct: string
             global: string
             rule: string
@@ -274,6 +324,10 @@ export interface TranslationResources {
           unavailableMessage: string
         }
         sysproxyPrivilege: {
+          adaptiveLinux: string
+          adaptiveMacos: string
+          adaptiveTitle: string
+          adaptiveWindows: string
           alternative: string
           applying: string
           installing: string

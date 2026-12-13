@@ -115,6 +115,17 @@ export async function getClashMode() {
   return commands.getClashMode()
 }
 
+export async function takeAdaptiveRequest() {
+  return commands.takeAdaptiveRequest()
+}
+
+export async function getAdaptiveSelection() {
+  const value = await commands.getAdaptiveSelection()
+  if (!value) return null
+  const [profile, node, pin] = value
+  return { profile, node, pin }
+}
+
 export async function getRuntimeConfig() {
   return (await commands.getRuntimeConfig()) as IConfigData | null
 }
@@ -152,6 +163,18 @@ export async function patchClashMode(payload: string) {
   return commands.patchClashMode(payload)
 }
 
+export async function enableAdaptiveMode(
+  profile: string,
+  node: string,
+  probe: boolean,
+  pin: boolean,
+) {
+  return commands.patchClashConfig({
+    mode: 'adaptive',
+    'verge-adaptive': { profile, node, probe, pin },
+  })
+}
+
 /** Sends one selection pair so the backend can merge against current profile state. */
 export async function recordSelectedNode(groupName: string, node: string) {
   return commands.recordSelectedNode(groupName, node)
@@ -168,7 +191,7 @@ export async function switchProxyNode(
 export async function getProxyView(): Promise<ProxyViewV1> {
   const view = await commands.getProxyView()
   if (view.schemaVersion !== 1) {
-    throw new Error('Unsupported proxy view schema: ' + view.schemaVersion)
+    throw new Error(`Unsupported proxy view schema: ${view.schemaVersion}`)
   }
   return view
 }

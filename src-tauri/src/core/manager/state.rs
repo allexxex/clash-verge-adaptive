@@ -33,7 +33,6 @@ pub(super) fn explain_core_occupancy(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
-#[cfg(target_os = "windows")]
 fn sidecar_config_without_tun(yaml: &str) -> Result<std::string::String> {
     use crate::config::mihomo_yaml;
     use serde_yaml_ng::{Mapping, Value};
@@ -195,17 +194,23 @@ impl CoreManager {
     #[tracing::instrument(skip_all, level = "info", fields(pid = tracing::field::Empty))]
     pub(super) async fn start_core_by_sidecar(&self) -> Result<()> {
         self.wait_for_sidecar_exit().await?;
-        let execution = clash_verge_service_ipc::execution::reserve_sidecar()
-            .await
-            .inspect_err(service::record_residual_service)
-            .map_err(explain_core_occupancy)?;
+        // This distribution never reserves the upstream service's execution slot.
+        let execution = {
+            let lock = std::fs::File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(dirs::app_home_dir()?.join("adaptive-core.lock"))?;
+            lock.try_lock().context("The adaptive core is already in use")?;
+            lock
+        };
         self.core_stopped();
 
         let sidecar_ipc = dirs::sidecar_ipc_path()?;
         handle::Handle::app_handle()
             .mihomo()
             .update_socket_path(dirs::path_to_str(&sidecar_ipc)?.to_owned())?;
-        #[cfg(target_os = "windows")]
         let config_file = if crate::core::runstate::RUN_STATE.state().is_admin {
             Config::generate_file().await?
         } else {
@@ -213,8 +218,6 @@ impl CoreManager {
             let yaml = sidecar_config_without_tun(&Config::runtime_config_yaml().await?)?;
             Config::write_runtime_file(&yaml).await?
         };
-        #[cfg(not(target_os = "windows"))]
-        let config_file = Config::generate_file().await?;
         let app_handle = handle::Handle::app_handle();
         let clash_core = Config::verge().await.latest_arc().get_valid_clash_core();
         let config_dir = dirs::app_home_dir()?;
@@ -252,7 +255,10 @@ impl CoreManager {
             )
         })?;
         let (terminated, termination) = tokio::sync::oneshot::channel();
-        let exit = execution.release_after_exit(child.pid(), termination);
+        let exit = tokio::spawn(async move {
+            let _ = termination.await;
+            drop(execution);
+        });
         self.sidecar.lock().exit = Some(share_exit(exit));
         #[cfg(target_os = "windows")]
         let job = {
@@ -735,5 +741,23 @@ mod tests {
         // Windows PIDs are multiples of four; this one is effectively impossible.
         let result = create_and_assign_sidecar_job(0xFFFF_FFFC);
         assert!(result.is_err(), "expected Err for a non-existent PID");
+    }
+}
+
+#[cfg(test)]
+mod adaptive_sidecar_tests {
+    use super::sidecar_config_without_tun;
+    use serde_yaml_ng::Value;
+
+    #[test]
+    fn an_unprivileged_spawn_cannot_reenable_saved_tun() -> anyhow::Result<()> {
+        for tun in ["{enable: true, device: test-tun}", "true", "null"] {
+            let yaml = format!("mixed-port: 17897\nrules: ['MATCH,DIRECT']\ntun: {tun}\n");
+            let protected: Value = serde_yaml_ng::from_str(&sidecar_config_without_tun(&yaml)?)?;
+            assert_eq!(protected["tun"]["enable"], false);
+            assert_eq!(protected["mixed-port"], 17897);
+            assert_eq!(protected["rules"][0], "MATCH,DIRECT");
+        }
+        Ok(())
     }
 }

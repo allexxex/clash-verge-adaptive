@@ -167,6 +167,7 @@ interface IConnectionsItem {
   chains: string[]
   rule: string
   rulePayload: string
+  destinationDecision?: string
   curUpload?: number // upload speed, calculate at runtime
   curDownload?: number // download speed, calculate at runtime
 }

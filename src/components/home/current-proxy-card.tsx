@@ -47,6 +47,7 @@ import { EnhancedCard } from '@/components/home/enhanced-card'
 import type { ProxySortType } from '@/components/proxy/use-filter-sort'
 import { useGroupDelays } from '@/hooks/use-group-delays'
 import { useProfiles } from '@/hooks/use-profiles'
+import { useClashMode, useRuntimeConfig } from '@/hooks/use-clash'
 import { useProxySelection } from '@/hooks/use-proxy-selection'
 import { useVerge } from '@/hooks/use-verge'
 import {
@@ -70,6 +71,8 @@ import {
 } from '@/types/proxy-view'
 import { debugLog } from '@/utils/debug'
 import { compareByDelay, DEFAULT_DELAY_TIMEOUT } from '@/utils/delay'
+
+import { adaptiveExit, adaptiveRecord } from './adaptive-routing'
 
 const STORAGE_KEY_GROUP = 'clash-verge-selected-proxy-group'
 const STORAGE_KEY_SORT_TYPE = 'clash-verge-proxy-sort-type'
@@ -713,6 +716,10 @@ export const CurrentProxyCard = () => {
   const mode = clashConfig?.mode?.toLowerCase() || 'rule'
   const isGlobalMode = mode === 'global'
   const isDirectMode = mode === 'direct'
+  const { data: savedMode } = useClashMode()
+  const isAdaptive = !isGlobalMode && !isDirectMode && savedMode === 'adaptive'
+  const { data: runtime } = useRuntimeConfig(isAdaptive)
+  const adaptiveNode = isAdaptive ? adaptiveExit(runtime) : undefined
 
   const [sortType, setSortType] = useState<ProxySortType>(() => {
     const savedSortType = localStorage.getItem(STORAGE_KEY_SORT_TYPE)
@@ -732,7 +739,7 @@ export const CurrentProxyCard = () => {
   const autoCheckInProgressRef = useRef(false)
 
   const entries = useMemo<RuleEntry[]>(() => {
-    if (!proxyView) return []
+    if (!proxyView || isAdaptive) return []
     const isSelectable = (group: ProxyGroupView) =>
       !group.hidden && SELECTABLE_GROUP_TYPES.includes(group.type)
     const ruleCounts = new Map<string, number>()
@@ -760,18 +767,19 @@ export const CurrentProxyCard = () => {
           ruleCount: 0,
           isDefault: false,
         }))
-  }, [proxyView, rules])
+  }, [isAdaptive, proxyView, rules])
 
   const selectedGroupName = useMemo(() => {
+    if (isAdaptive) return adaptiveNode ? 'VERGE-ADAPTIVE' : ''
     if (isDirectMode) return 'DIRECT'
     if (!proxyView) return ''
     if (isGlobalMode) return proxyView.global?.name ?? 'GLOBAL'
 
-    const hasEntry = (name: string | null) =>
+    const hasEntry = (name: string | null): name is string =>
       !!name && entries.some(({ group }) => group.name === name)
     if (hasEntry(pickedGroupName)) return pickedGroupName
     const savedGroup = readProfileScopedItem(STORAGE_KEY_GROUP)
-    if (hasEntry(savedGroup)) return savedGroup!
+    if (hasEntry(savedGroup)) return savedGroup
 
     const defaultEntry =
       entries.find(({ isDefault }) => isDefault) ??
@@ -783,6 +791,8 @@ export const CurrentProxyCard = () => {
     return defaultEntry?.group.name ?? ''
   }, [
     entries,
+    adaptiveNode,
+    isAdaptive,
     isDirectMode,
     isGlobalMode,
     pickedGroupName,
@@ -798,15 +808,19 @@ export const CurrentProxyCard = () => {
 
   const levels = useMemo<ChainLevel[]>(() => {
     if (!proxyView) return []
-    if (isDirectMode) {
-      const node =
-        proxyView.direct == null
+    if (isDirectMode || isAdaptive) {
+      const node = isAdaptive
+        ? adaptiveRecord(proxyView, adaptiveNode)
+        : proxyView.direct == null
           ? undefined
           : getRecord(proxyView, proxyView.direct)
       return node
         ? [
             {
-              group: { name: 'DIRECT', members: [] },
+              group: {
+                name: isAdaptive ? 'VERGE-ADAPTIVE' : 'DIRECT',
+                members: [],
+              },
               current: {
                 memberIndex: 0,
                 member: {
@@ -824,7 +838,7 @@ export const CurrentProxyCard = () => {
         : []
     }
     return selectedGroup ? resolveChain(proxyView, selectedGroup) : []
-  }, [isDirectMode, proxyView, selectedGroup])
+  }, [adaptiveNode, isAdaptive, isDirectMode, proxyView, selectedGroup])
   // A chain deeper than two groups shares one row above the node list so the card stays three rows tall.
   const levelRows =
     levels.length > 2
@@ -835,11 +849,11 @@ export const CurrentProxyCard = () => {
 
   const handleGroupChange = useCallback(
     (newGroupName: string) => {
-      if (isGlobalMode || isDirectMode) return
+      if (isGlobalMode || isDirectMode || isAdaptive) return
       setPickedGroupName(newGroupName)
       writeProfileScopedItem(STORAGE_KEY_GROUP, newGroupName)
     },
-    [isDirectMode, isGlobalMode, writeProfileScopedItem],
+    [isAdaptive, isDirectMode, isGlobalMode, writeProfileScopedItem],
   )
 
   const goToProxies = useCallback(() => {
@@ -1024,33 +1038,37 @@ export const CurrentProxyCard = () => {
       iconColor={currentProxy ? 'primary' : undefined}
       action={
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          <Tooltip
-            title={t('home.components.currentProxy.actions.refreshDelay')}
-          >
-            <span>
-              <IconButton
-                ref={delayButtonRef}
-                size="small"
-                color="inherit"
-                onClick={handleCheckDelay}
-                disabled={isDirectMode || !delayLevel?.group.members.length}
-                aria-label={t(
-                  'home.components.currentProxy.actions.refreshDelay',
-                )}
+          {!isAdaptive && (
+            <>
+              <Tooltip
+                title={t('home.components.currentProxy.actions.refreshDelay')}
               >
-                <NetworkCheckRounded />
-              </IconButton>
-            </span>
-          </Tooltip>
-          <Tooltip title={getSortTooltip()}>
-            <IconButton
-              size="small"
-              color="inherit"
-              onClick={handleSortTypeChange}
-            >
-              {getSortIcon()}
-            </IconButton>
-          </Tooltip>
+                <span>
+                  <IconButton
+                    ref={delayButtonRef}
+                    size="small"
+                    color="inherit"
+                    onClick={handleCheckDelay}
+                    disabled={isDirectMode || !delayLevel?.group.members.length}
+                    aria-label={t(
+                      'home.components.currentProxy.actions.refreshDelay',
+                    )}
+                  >
+                    <NetworkCheckRounded />
+                  </IconButton>
+                </span>
+              </Tooltip>
+              <Tooltip title={getSortTooltip()}>
+                <IconButton
+                  size="small"
+                  color="inherit"
+                  onClick={handleSortTypeChange}
+                >
+                  {getSortIcon()}
+                </IconButton>
+              </Tooltip>
+            </>
+          )}
           <Button
             variant="outlined"
             size="small"
@@ -1058,14 +1076,16 @@ export const CurrentProxyCard = () => {
             sx={{ borderRadius: 1.5 }}
             endIcon={<ChevronRight fontSize="small" />}
           >
-            {t('layout.components.navigation.tabs.proxies')}
+            {isAdaptive
+              ? t('home.components.adaptiveRouting.change')
+              : t('layout.components.navigation.tabs.proxies')}
           </Button>
         </Box>
       }
     >
       {isCoreDataPending ? (
         <Box sx={{ py: 4, height: 24 }} />
-      ) : currentProxy || (!isDirectMode && selectedGroup) ? (
+      ) : proxyView && (currentProxy || (!isDirectMode && selectedGroup)) ? (
         <Box>
           <Box
             sx={{
@@ -1100,6 +1120,14 @@ export const CurrentProxyCard = () => {
                 >
                   {currentProxy?.type}
                 </Typography>
+                {isAdaptive && (
+                  <Chip
+                    size="small"
+                    label={t('home.components.clashMode.labels.adaptive')}
+                    color="primary"
+                    sx={{ mr: 0.5 }}
+                  />
+                )}
                 {isGlobalMode && (
                   <Chip
                     size="small"
@@ -1143,101 +1171,113 @@ export const CurrentProxyCard = () => {
               />
             )}
           </Box>
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
-            <PersistentSelect
-              label={t(
-                selectedEntry?.ruleCount
-                  ? 'home.components.currentProxy.labels.ruleTarget'
-                  : 'home.components.currentProxy.labels.group',
-              )}
-              displayValue={
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                  <Typography noWrap sx={{ minWidth: 0, flex: 1 }}>
-                    {selectedGroupName}
-                  </Typography>
-                  {!!selectedEntry?.ruleCount && (
-                    <Typography
-                      variant="caption"
-                      sx={{ flexShrink: 0, color: 'text.secondary' }}
-                    >
-                      {entrySummary(selectedEntry)}
+          {isAdaptive ? (
+            <Typography
+              variant="body2"
+              color="text.secondary"
+              data-adaptive-home={adaptiveNode}
+            >
+              {t('home.components.adaptiveRouting.live')}
+            </Typography>
+          ) : (
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+              <PersistentSelect
+                label={t(
+                  selectedEntry?.ruleCount
+                    ? 'home.components.currentProxy.labels.ruleTarget'
+                    : 'home.components.currentProxy.labels.group',
+                )}
+                displayValue={
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <Typography noWrap sx={{ minWidth: 0, flex: 1 }}>
+                      {selectedGroupName}
                     </Typography>
-                  )}
-                </Box>
-              }
-              open={openSelect === ENTRY_SELECT}
-              disabled={isGlobalMode || isDirectMode}
-              keepOpenRef={delayButtonRef}
-              onOpenChange={(open) => setOpenSelect(open ? ENTRY_SELECT : null)}
-              renderOptions={() =>
-                entries.map((entry) => {
-                  const { group, ruleCount } = entry
-                  const activeName = resolveChain(proxyView!, group).at(-1)
-                    ?.current?.member.ref.name
-                  return (
-                    <MenuItem
-                      key={group.name}
-                      role="option"
-                      aria-selected={group.name === selectedGroupName}
-                      selected={group.name === selectedGroupName}
-                      onClick={() => handleGroupChange(group.name)}
-                      sx={{ gap: 1 }}
-                    >
-                      <Box sx={{ minWidth: 0, flex: 1 }}>
-                        <Typography noWrap>{group.name}</Typography>
-                        {activeName && (
+                    {!!selectedEntry?.ruleCount && (
+                      <Typography
+                        variant="caption"
+                        sx={{ flexShrink: 0, color: 'text.secondary' }}
+                      >
+                        {entrySummary(selectedEntry)}
+                      </Typography>
+                    )}
+                  </Box>
+                }
+                open={openSelect === ENTRY_SELECT}
+                disabled={isGlobalMode || isDirectMode}
+                keepOpenRef={delayButtonRef}
+                onOpenChange={(open) =>
+                  setOpenSelect(open ? ENTRY_SELECT : null)
+                }
+                renderOptions={() =>
+                  entries.map((entry) => {
+                    const { group, ruleCount } = entry
+                    const activeName = resolveChain(proxyView, group).at(-1)
+                      ?.current?.member.ref.name
+                    return (
+                      <MenuItem
+                        key={group.name}
+                        role="option"
+                        aria-selected={group.name === selectedGroupName}
+                        selected={group.name === selectedGroupName}
+                        onClick={() => handleGroupChange(group.name)}
+                        sx={{ gap: 1 }}
+                      >
+                        <Box sx={{ minWidth: 0, flex: 1 }}>
+                          <Typography noWrap>{group.name}</Typography>
+                          {activeName && (
+                            <Typography
+                              noWrap
+                              component="div"
+                              variant="caption"
+                              sx={{ color: 'text.secondary' }}
+                            >
+                              → {activeName}
+                            </Typography>
+                          )}
+                        </Box>
+                        {ruleCount > 0 && (
                           <Typography
-                            noWrap
-                            component="div"
                             variant="caption"
-                            sx={{ color: 'text.secondary' }}
+                            sx={{ flexShrink: 0, color: 'text.secondary' }}
                           >
-                            → {activeName}
+                            {entrySummary(entry)}
                           </Typography>
                         )}
-                      </Box>
-                      {ruleCount > 0 && (
-                        <Typography
-                          variant="caption"
-                          sx={{ flexShrink: 0, color: 'text.secondary' }}
-                        >
-                          {entrySummary(entry)}
-                        </Typography>
-                      )}
-                    </MenuItem>
-                  )
-                })
-              }
-            />
-            {levelRows.map((row) => (
-              <Box key={row[0].group.name} sx={{ display: 'flex', gap: 1 }}>
-                {row.map((level) => (
-                  <Box key={level.group.name} sx={{ minWidth: 0, flex: 1 }}>
-                    <PersistentProxySelect
-                      label={t(
-                        level === leafLevel
-                          ? 'home.components.currentProxy.labels.proxy'
-                          : 'home.components.currentProxy.labels.group',
-                      )}
-                      view={proxyView!}
-                      level={level}
-                      sortType={sortType}
-                      latencyTimeout={defaultLatencyTimeout ?? undefined}
-                      open={openSelect === levelSelect(level.group.name)}
-                      disabled={isDirectMode}
-                      keepOpenRef={delayButtonRef}
-                      onOpenChange={(open) =>
-                        setOpenSelect(
-                          open ? levelSelect(level.group.name) : null,
-                        )
-                      }
-                      onChange={select}
-                    />
-                  </Box>
-                ))}
-              </Box>
-            ))}
-          </Box>
+                      </MenuItem>
+                    )
+                  })
+                }
+              />
+              {levelRows.map((row) => (
+                <Box key={row[0].group.name} sx={{ display: 'flex', gap: 1 }}>
+                  {row.map((level) => (
+                    <Box key={level.group.name} sx={{ minWidth: 0, flex: 1 }}>
+                      <PersistentProxySelect
+                        label={t(
+                          level === leafLevel
+                            ? 'home.components.currentProxy.labels.proxy'
+                            : 'home.components.currentProxy.labels.group',
+                        )}
+                        view={proxyView}
+                        level={level}
+                        sortType={sortType}
+                        latencyTimeout={defaultLatencyTimeout ?? undefined}
+                        open={openSelect === levelSelect(level.group.name)}
+                        disabled={isDirectMode}
+                        keepOpenRef={delayButtonRef}
+                        onOpenChange={(open) =>
+                          setOpenSelect(
+                            open ? levelSelect(level.group.name) : null,
+                          )
+                        }
+                        onChange={select}
+                      />
+                    </Box>
+                  ))}
+                </Box>
+              ))}
+            </Box>
+          )}
         </Box>
       ) : (
         <Box sx={{ textAlign: 'center', py: 4 }}>

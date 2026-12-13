@@ -1,4 +1,4 @@
-import { CloseRounded } from '@mui/icons-material'
+import CloseRounded from '@mui/icons-material/CloseRounded'
 import { IconButton } from '@mui/material'
 import { useLockFn } from 'ahooks'
 import { memo, useCallback, useMemo } from 'react'
@@ -8,6 +8,7 @@ import { closeConnection } from 'tauri-plugin-mihomo-api'
 import { RelativeTime } from './connection-relative-time'
 import {
   createConnectionRowView,
+  getDecisionKey,
   type ConnectionRowView,
 } from './connection-row-view'
 import type { ConnectionRuleKind } from './connection-rule'
@@ -45,12 +46,19 @@ const itemStyle = {
 
 const contentStyle = {
   minWidth: 0,
+  textAlign: 'start',
+  background: 'transparent',
+  padding: 0,
+  border: 0,
+  font: 'inherit',
+  color: 'inherit',
   flex: 1,
   cursor: 'pointer',
   userSelect: 'text',
 } as const
 
 const primaryStyle = {
+  display: 'block',
   fontSize: 14,
   lineHeight: 1.4,
   overflow: 'hidden',
@@ -78,30 +86,39 @@ const ConnectionRowItem = memo(
     const { t } = useTranslation()
     const onDelete = useLockFn(async () => closeConnection(row.id))
     const handleShowDetail = useCallback(
-      () => onShowDetail(row.id),
+      (event: React.MouseEvent<HTMLButtonElement>) => {
+        const process =
+          event.target instanceof Element &&
+          event.target.closest('[data-connection-field="process"]')
+        onShowDetail(row.id, process ? 'process' : 'domain')
+      },
       [onShowDetail, row.id],
     )
     const showTraffic = row.uploadSpeed >= 100 || row.downloadSpeed >= 100
+    const decision = getDecisionKey(row.destinationDecision, row.searchableHost)
 
     return (
       <div style={itemStyle}>
-        <div style={contentStyle} onClick={handleShowDetail}>
-          <div style={primaryStyle}>{row.host}</div>
-          <div style={tagsStyle}>
+        <button type="button" style={contentStyle} onClick={handleShowDetail}>
+          <span style={primaryStyle}>{row.host}</span>
+          <span style={tagsStyle}>
             <span style={tagStyle}>{row.network}</span>
             <span style={tagStyle}>{row.type}</span>
             {row.process && (
-              <span
-                style={tagStyle}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  onShowDetail(row.id, 'process')
-                }}
-              >
+              <span style={tagStyle} data-connection-field="process">
                 {row.process}
               </span>
             )}
             {row.chains && <span style={tagStyle}>{row.chains}</span>}
+            {row.rule && (
+              <span
+                style={tagStyle}
+                title={`${t('connections.components.fields.rule')} ${row.rule}`}
+              >
+                {row.rule}
+              </span>
+            )}
+            {decision && <span style={tagStyle}>{t(decision)}</span>}
             <span style={tagStyle}>
               <RelativeTime start={row.time} />
             </span>
@@ -110,8 +127,8 @@ const ConnectionRowItem = memo(
                 {row.uploadSpeedText} / {row.downloadSpeedText}
               </span>
             )}
-          </div>
-        </div>
+          </span>
+        </button>
         {!closed && (
           <IconButton
             size="small"

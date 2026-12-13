@@ -1,13 +1,9 @@
-import {
-  check,
-  type CheckOptions,
-  type Update,
-} from '@tauri-apps/plugin-updater'
+import type { CheckOptions, Update } from '@tauri-apps/plugin-updater'
 
-// The plugin's version comparator is overridden in src-tauri/src/lib.rs, so an update
-// returned by `check` is already installable and needs no extra filtering here.
 export const checkForUpdate = async (
-  options?: CheckOptions,
+  _options?: CheckOptions,
 ): Promise<Update | null> => {
-  return check(options ?? {})
+  throw new Error(
+    'In-app updates are disabled. Download releases from allexxex/clash-verge-adaptive on GitHub.',
+  )
 }

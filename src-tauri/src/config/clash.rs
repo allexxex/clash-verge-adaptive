@@ -145,6 +145,11 @@ impl IClashTemp {
     }
 
     pub fn patch_config(&mut self, patch: &Mapping) {
+        if let Some(mode) = patch.get("mode").and_then(Value::as_str)
+            && mode != "adaptive"
+        {
+            self.0.remove(crate::enhance::adaptive::KEY);
+        }
         for (key, value) in patch.iter() {
             self.0.insert(key.to_owned(), value.to_owned());
         }

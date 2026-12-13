@@ -1,19 +1,16 @@
 import {
-  DeleteForeverRounded,
   PauseCircleOutlineRounded,
   PlayCircleOutlineRounded,
   SettingsRounded,
   WarningRounded,
 } from '@mui/icons-material'
 import { Box, Typography, alpha, useTheme } from '@mui/material'
-import { useLockFn } from 'ahooks'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { type DialogRef, Switch, TooltipIcon } from '@/components/base'
 import { SysproxyViewer } from '@/components/setting/mods/sysproxy-viewer'
 import { TunViewer } from '@/components/setting/mods/tun-viewer'
-import { useServiceUninstaller } from '@/hooks/use-service-uninstaller'
 import { useSystemProxyState } from '@/hooks/use-system-proxy-state'
 import { useSystemState } from '@/hooks/use-system-state'
 import { useVerge } from '@/hooks/use-verge'
@@ -134,12 +131,9 @@ const ProxyControlSwitches = ({
 }: ProxySwitchProps) => {
   const { t } = useTranslation()
   const { verge, mutateVerge, patchVerge } = useVerge()
-  const { uninstallServiceAndStartSidecar } = useServiceUninstaller()
   const { indicator: systemProxyIndicator, toggleSystemProxy } =
     useSystemProxyState()
   const { runState, isTunModeAvailable, isLoading } = useSystemState()
-  // Offer to uninstall only a service that is actually there and working.
-  const isServiceInstallReady = runState.serviceUsable
 
   const sysproxyRef = useRef<DialogRef>(null)
   const tunRef = useRef<DialogRef>(null)
@@ -166,14 +160,6 @@ const ProxyControlSwitches = ({
     mutateVerge((prev) => ({ ...prev, enable_tun_mode: value }))
     await patchVerge({ enable_tun_mode: value })
   }
-
-  const onUninstallService = useLockFn(async () => {
-    try {
-      await uninstallServiceAndStartSidecar()
-    } catch (err) {
-      showNotice.error(err)
-    }
-  })
 
   const isSystemProxyMode =
     label === t('settings.sections.system.toggles.systemProxy') || !label
@@ -211,18 +197,6 @@ const ProxyControlSwitches = ({
                   )}
                   icon={WarningRounded}
                   sx={{ color: 'warning.main', ml: 1 }}
-                />
-              )}
-              {isServiceInstallReady && (
-                <TooltipIcon
-                  title={t(
-                    'settings.sections.proxyControl.actions.uninstallService',
-                  )}
-                  icon={DeleteForeverRounded}
-                  color="secondary"
-                  data-setting-target="service-uninstall"
-                  onClick={onUninstallService}
-                  sx={{ ml: 1 }}
                 />
               )}
             </>

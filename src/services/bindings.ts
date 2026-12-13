@@ -59,6 +59,9 @@ export const commands = {
     __TAURI_INVOKE<null>('patch_clash_mode', { payload }),
   /**  Reads the saved mode without depending on strict mihomo `/configs` deserialization. */
   getClashMode: () => __TAURI_INVOKE<string | null>('get_clash_mode'),
+  takeAdaptiveRequest: () => __TAURI_INVOKE<boolean>('take_adaptive_request'),
+  getAdaptiveSelection: () =>
+    __TAURI_INVOKE<[string, string, boolean] | null>('get_adaptive_selection'),
   changeClashCore: (clashCore: string) =>
     __TAURI_INVOKE<CommandFailure_Serialize | null>('change_clash_core', {
       clashCore,
@@ -1141,6 +1144,7 @@ export type VergeEventPayloads_Deserialize = {
   'profile-update-completed': ProfileUpdatePayload
   'verge://run-state-changed': RunStateView_Deserialize
   'verge://pending-failures-changed': null
+  'verge://adaptive-requested': null
 }
 
 export type VergeEventPayloads_Serialize = {
@@ -1155,6 +1159,7 @@ export type VergeEventPayloads_Serialize = {
   'profile-update-completed': ProfileUpdatePayload
   'verge://run-state-changed': RunStateView_Serialize
   'verge://pending-failures-changed': null
+  'verge://adaptive-requested': null
 }
 
 export type WebDavFile = {

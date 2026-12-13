@@ -26,12 +26,15 @@
 <details>
 <summary><strong> 🐞 修复问题 </strong></summary>
 
+- 修复「自适应」未识别部分加密连接的域名，导致 ChatGPT 和 OpenAI 固定规则未生效。
 
 </details>
 
 <details>
 <summary><strong> ✨ 新增功能 </strong></summary>
 
+- 自适应支持 VMess 的 TCP 和 WebSocket 节点，可在节点卡片查看传输方式及 TLS 标记。
+- 新增「自适应」节点列表，可直接选择、搜索和切换节点，保留规则与全局模式的选择。
 
 </details>
 

@@ -59,6 +59,7 @@ tray:
   ruleMode: Modo regra
   globalMode: Modo global
   directMode: Modo direto
+  adaptiveMode: Modo adaptativo
   outboundModes: Modos de saída
   rule: Regra
   direct: Direto

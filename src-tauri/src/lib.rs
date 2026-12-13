@@ -6,7 +6,11 @@
 // mechanical pass.
 #![allow(unreachable_pub)]
 
+#[cfg(not(feature = "split-desktop"))]
 mod cmd;
+#[cfg(feature = "split-desktop")]
+#[doc(hidden)]
+pub mod cmd;
 pub mod config;
 mod constants;
 mod core;
@@ -47,31 +51,8 @@ mod app_init {
     /// Setup plugins for the Tauri builder
     pub fn setup_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
         #[allow(unused_mut)]
-        let mut builder = builder
-            .plugin(tauri_plugin_clash_verge_sysinfo::init())
-            .plugin(tauri_plugin_notification::init())
-            .plugin(
-                tauri_plugin_updater::Builder::new()
-                    .default_version_comparator(|current, release| {
-                        release.version > current
-                            || core::updater::is_build_to_stable(&current.to_string(), &release.version.to_string())
-                    })
-                    .build(),
-            )
-            .plugin(tauri_plugin_clipboard_manager::init())
-            .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-            .plugin(tauri_plugin_fs::init())
-            .plugin(tauri_plugin_dialog::init())
-            .plugin(tauri_plugin_shell::init())
-            .plugin(tauri_plugin_opener::init())
-            .plugin(tauri_plugin_deep_link::init())
-            .plugin(tauri_plugin_http::init())
-            .plugin(
-                tauri_plugin_mihomo::Builder::new()
-                    .protocol(tauri_plugin_mihomo::models::Protocol::LocalSocket)
-                    .socket_path(crate::config::IClashTemp::guard_external_controller_ipc())
-                    .build(),
-            );
+        let mut builder =
+            clash_verge_desktop::plugins(builder, crate::config::IClashTemp::guard_external_controller_ipc());
 
         // Devtools plugin only in debug mode with feature tauri-dev
         // to avoid duplicated registering of logger since the devtools plugin also registers a logger
@@ -128,6 +109,7 @@ mod app_init {
         Ok(())
     }
 
+    #[cfg(not(feature = "split-desktop"))]
     pub fn generate_handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
         {
             let builder = crate::ipc::builder();
@@ -157,13 +139,13 @@ fn handle_singleton_startup(
     }
 }
 
-pub fn run() -> std::process::ExitCode {
-    #[cfg(all(target_os = "macos", not(debug_assertions), not(test)))]
-    if utils::macos_launch_guard::enforce_before_initialization() == utils::macos_launch_guard::LaunchDisposition::Exit
-    {
-        return std::process::ExitCode::SUCCESS;
-    }
+#[cfg(feature = "split-desktop")]
+pub type InvokeHandler = Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync>;
 
+pub fn run(
+    #[cfg(feature = "split-desktop")] handler: InvokeHandler,
+    #[cfg(all(feature = "split-desktop", not(feature = "clippy")))] build_context: fn() -> tauri::Context<tauri::Wry>,
+) -> std::process::ExitCode {
     // Runs before the singleton check, which is the first thing to open a file in that directory.
     #[cfg(windows)]
     if let Err(error) =
@@ -185,6 +167,8 @@ pub fn run() -> std::process::ExitCode {
     #[cfg(target_os = "linux")]
     utils::linux::workarounds::apply_wayland_webkit_fix();
 
+    #[cfg(not(feature = "split-desktop"))]
+    let handler = app_init::generate_handlers();
     let builder = app_init::setup_plugins(tauri::Builder::default())
         .setup(|app| {
             // Logger may not be ready yet, so mirror setup panics to stderr.
@@ -242,7 +226,7 @@ pub fn run() -> std::process::ExitCode {
 
             Ok(())
         })
-        .invoke_handler(app_init::generate_handlers());
+        .invoke_handler(handler);
 
     // macOS 内存压力下 WKWebView 渲染进程可能被系统终止（表现为白屏），
     // 注册恢复钩子：清理孤儿 WebSocket 订阅防止内存泄漏；窗口可见时立即 reload
@@ -275,7 +259,7 @@ pub fn run() -> std::process::ExitCode {
 
             #[cfg(target_os = "macos")]
             if let Some(window) = _app_handle.get_webview_window("main") {
-                let _ = window.set_title("Clash Verge");
+                let _ = window.set_title("Clash Verge Adaptive · Plus");
             }
         }
 
@@ -364,13 +348,15 @@ pub fn run() -> std::process::ExitCode {
         std::process::exit(1);
     });
 
+    #[cfg(all(not(feature = "split-desktop"), not(feature = "clippy")))]
+    let build_context = || tauri::generate_context!();
     #[cfg(not(feature = "clippy"))]
-    let app = builder.build(tauri::generate_context!()).unwrap_or_else(|e| {
+    let app = clash_verge_desktop::build(builder, build_context()).unwrap_or_else(|e| {
         logging!(error, Type::Setup, "Failed to build Tauri application: {}", e);
         std::process::exit(1);
     });
 
-    app.run(|app_handle, e| match e {
+    clash_verge_desktop::run(app, |app_handle, e| match e {
         tauri::RunEvent::Ready | tauri::RunEvent::Resumed => {
             if core::handle::Handle::global().is_exiting() {
                 return;

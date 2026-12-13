@@ -1,6 +1,6 @@
 //! Adapters between Run State and the real or scripted machine it observes.
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 
 use super::health::{PendingAction, RunState};
 use super::probe::ServiceVersionReply;
@@ -27,57 +27,11 @@ pub struct RealEnv;
 
 impl RunStateEnv for RealEnv {
     async fn probe_service_version(&self) -> Result<ServiceVersionReply> {
-        // The IPC client would otherwise back off for about two minutes before failing.
-        #[cfg(windows)]
-        if let Some(reason) = tokio::task::spawn_blocking(crate::core::service::service_stop_reason)
-            .await
-            .context("service status probe did not finish")??
-        {
-            anyhow::bail!(reason);
-        }
-        let response = clash_verge_service_ipc::get_version().await?;
-        let core = if response.code == 0
-            && response.data.as_ref().is_some_and(|info| {
-                info.supports_client(
-                    clash_verge_service_ipc::ProtocolVersion::current(),
-                    clash_verge_service_ipc::MIN_REQUIRED_SERVICE_REVISION,
-                )
-            }) {
-            let name = format!(
-                "{}{}",
-                crate::config::Config::verge().await.latest_arc().get_valid_clash_core(),
-                std::env::consts::EXE_SUFFIX
-            );
-            let requirements = [clash_verge_service_ipc::CoreRequirement { name, sha256: None }];
-            let status = clash_verge_service_ipc::inspect_installation(&requirements).await?;
-            status
-                .cores
-                .into_iter()
-                .find(|core| core.name == requirements[0].name)
-                .map(|core| core.availability)
-        } else {
-            None
-        };
-        Ok(ServiceVersionReply {
-            core,
-            code: response.code,
-            message: response.message,
-            protocol: response.data,
-        })
+        anyhow::bail!("This distribution uses its private sidecar without a system service")
     }
 
     async fn trusted_install_evidence(&self) -> Result<bool> {
-        let registered = tokio::task::spawn_blocking(crate::core::service::trusted_service_evidence)
-            .await
-            .context("service registration probe did not finish")??;
-        // A helper that outlived its registration is a broken Service, not an absent one.
-        #[cfg(unix)]
-        if !registered && let Err(error) = clash_verge_service_ipc::execution::check_sidecar_available().await {
-            return Ok(error
-                .downcast_ref::<clash_verge_service_ipc::execution::ResidualServiceError>()
-                .is_some());
-        }
-        Ok(registered)
+        Ok(false)
     }
 
     fn is_elevated(&self) -> bool {
@@ -102,8 +56,8 @@ impl RunStateEnv for RealEnv {
         crate::core::handle::Handle::notify_run_state(&state.to_view());
     }
 
-    fn run_privileged(&self, action: PendingAction) -> Result<()> {
-        crate::core::service::run_privileged_service_action(action)
+    fn run_privileged(&self, _action: PendingAction) -> Result<()> {
+        anyhow::bail!("Run Clash Verge Adaptive with administrator privileges to use TUN")
     }
 }
 
@@ -275,6 +229,26 @@ mod fake {
         fn run_privileged(&self, action: PendingAction) -> Result<()> {
             self.privileged_actions.lock().push(action);
             self.privileged_outcome.lock().clone().map_err(|error| anyhow!(error))
+        }
+    }
+}
+
+#[cfg(test)]
+mod adaptive_isolation_tests {
+    use super::{PendingAction, RealEnv, RunStateEnv};
+
+    #[tokio::test]
+    async fn adaptive_distribution_does_not_discover_or_manage_an_upstream_service() {
+        let environment = RealEnv;
+        assert!(!environment.trusted_install_evidence().await.expect("service policy"));
+        assert!(environment.probe_service_version().await.is_err());
+        for action in [
+            PendingAction::Install,
+            PendingAction::Uninstall,
+            PendingAction::Reinstall,
+            PendingAction::ForceReinstall,
+        ] {
+            assert!(environment.run_privileged(action).is_err());
         }
     }
 }

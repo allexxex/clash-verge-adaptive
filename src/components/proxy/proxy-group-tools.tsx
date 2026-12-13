@@ -134,6 +134,7 @@ export const ProxyGroupTools = memo(function ProxyGroupTools(props: Props) {
 
   return (
     <Box
+      className="proxy-group-actions"
       sx={{
         display: 'flex',
         justifyContent: side === 'left' ? 'start' : 'end',

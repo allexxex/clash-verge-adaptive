@@ -18,7 +18,7 @@ import { useTranslation } from 'react-i18next'
 import { closeAllConnections } from 'tauri-plugin-mihomo-api'
 
 import { BaseDialog, DialogRef } from '@/components/base'
-import { useClash, useClashInfo } from '@/hooks/use-clash'
+import { useClash, useClashInfo, useCoreVersion } from '@/hooks/use-clash'
 import { useVerge } from '@/hooks/use-verge'
 import { changeClashCore, restartCore, upgradeClashCore } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
@@ -44,6 +44,12 @@ export function ClashCoreViewer({ ref }: { ref?: Ref<DialogRef> }) {
 
   const { verge, mutateVerge } = useVerge()
   const { mutateVersion } = useClash()
+  const { data: version } = useCoreVersion()
+  const bundled =
+    version &&
+    'capabilities' in version &&
+    Array.isArray(version.capabilities) &&
+    version.capabilities.includes('destination-aware')
   const { invalidateClashConfig } = useClashInfo()
 
   const [open, setOpen] = useState(false)
@@ -133,19 +139,21 @@ export function ClashCoreViewer({ ref }: { ref?: Ref<DialogRef> }) {
         <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
           {t('settings.sections.clash.form.fields.clashCore')}
           <Box>
-            <Button
-              variant="contained"
-              size="small"
-              startIcon={<SwitchAccessShortcutRounded />}
-              loadingPosition="start"
-              loading={upgrading}
-              disabled={restarting || changingCore !== null}
-              sx={{ marginRight: '8px' }}
-              data-setting-target="core-upgrade"
-              onClick={onUpgrade}
-            >
-              {t('shared.actions.upgrade')}
-            </Button>
+            {!bundled && (
+              <Button
+                variant="contained"
+                size="small"
+                startIcon={<SwitchAccessShortcutRounded />}
+                loadingPosition="start"
+                loading={upgrading}
+                disabled={restarting || changingCore !== null}
+                sx={{ marginRight: '8px' }}
+                data-setting-target="core-upgrade"
+                onClick={onUpgrade}
+              >
+                {t('shared.actions.upgrade')}
+              </Button>
+            )}
             <Button
               variant="contained"
               size="small"
@@ -180,14 +188,19 @@ export function ClashCoreViewer({ ref }: { ref?: Ref<DialogRef> }) {
         data-setting-target="core-variants"
         tabIndex={-1}
       >
-        {VALID_CORE.map((each) => (
+        {VALID_CORE.filter(
+          (item) => !bundled || item.core === 'verge-mihomo',
+        ).map((each) => (
           <ListItemButton
             key={each.core}
             selected={each.core === clash_core}
             onClick={() => onCoreChange(each.core)}
             disabled={changingCore !== null || restarting || upgrading}
           >
-            <ListItemText primary={each.name} secondary={`/${each.core}`} />
+            <ListItemText
+              primary={bundled ? 'Mihomo Adaptive · HY2' : each.name}
+              secondary={bundled ? '/verge-mihomo-adaptive' : `/${each.core}`}
+            />
             {changingCore === each.core ? (
               <CircularProgress size={20} sx={{ mr: 1 }} />
             ) : (

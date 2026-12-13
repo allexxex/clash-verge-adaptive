@@ -397,6 +397,9 @@ impl Sysopt {
 
         let (sys, auto, guard_type) = {
             let (sys, auto) = &mut *proxy_state;
+            if cfg!(windows) && !sys_enable && !sys.enable && !auto.enable {
+                return Ok(());
+            }
             sys.host = proxy_host.into();
             sys.port = port;
             sys.bypass = bypass.into();
@@ -510,6 +513,10 @@ impl Sysopt {
             self.reset_sysproxy.store(false, Ordering::SeqCst);
         });
         let mut proxy_state = self.proxy_state_lock.lock().await;
+        // Exiting a second client must not clear a proxy it never enabled.
+        if cfg!(windows) && !proxy_state.0.enable && !proxy_state.1.enable {
+            return Ok(());
+        }
         let guard = self.guard.lock().await;
         let drained = Self::drain_guard(&guard).await;
 

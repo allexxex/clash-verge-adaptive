@@ -147,13 +147,54 @@
       "labels": {
         "rule": "规则",
         "global": "全局",
-        "direct": "直连"
+        "direct": "直连",
+        "adaptive": "自适应"
       },
       "descriptions": {
         "rule": "基于预设规则智能判断流量走向，提供灵活的代理策略",
         "global": "所有流量均通过代理服务器，适用于需要全局科学上网的场景",
-        "direct": "所有流量不经过代理节点，但经过 Clash 内核转发连接目标服务器，适用于需要通过内核进行分流的特定场景"
+        "direct": "所有流量不经过代理节点，但经过 Clash 内核转发连接目标服务器，适用于需要通过内核进行分流的特定场景",
+        "adaptive": "独立规则 · 直连或 {{node}} · 点击自适应可换节点"
       }
+    },
+    "adaptiveRouting": {
+      "none": "请选择节点",
+      "probeOptIn": "允许额外 TLS 探测",
+      "probeDetails": "自适应会从 443 端口的 TLS 和 QUIC 握手中识别可见域名。Hysteria2、VMess 和 VLESS 会对未固定的域名分别尝试直连和代理 TLS 握手（TCP 443）。两条路径都可能看到域名，业务数据只发往最终出口。在这些节点间切换时，授权继续生效。",
+      "export": "导出测试配置",
+      "close": "关闭",
+      "title": "自适应分流",
+      "snapshot": "文件仅包含当前节点的连接设置和独立测试配置。请妥善保管，换节点后重新导出。本机端口为 17898，关闭 TUN 和控制器监听。",
+      "exportOnly": "点选节点即可导出独立测试配置，不会改变当前模式。ChatGPT、OpenAI 和 UDP 固定走所选节点。",
+      "issues": {
+        "chained": "请选择未启用链式代理、多路复用或 TCP Fast Open 的节点。",
+        "noSelection": "请选择一个可用节点。",
+        "missingDefinition": "当前节点需要在本订阅中有唯一的静态配置。",
+        "unsupportedProtocol": "当前支持 Hysteria2、VMess、VLESS、HTTP 和 SOCKS5。",
+        "unsupportedTransport": "VMess 和 VLESS 的自适应分流目前支持 TCP 和 WebSocket（WS）传输。",
+        "incompatibleCore": "当前内核不支持自适应分流。",
+        "missingProbe": "当前内核不支持此协议的 TLS 探测，请使用新版随附的内核。",
+        "probeConsent": "请确认允许额外 TLS 探测。",
+        "nameConflict": "节点名称与保留出口冲突，或含逗号、控制字符、首尾空格，无法用作独立规则的出口。"
+      },
+      "loading": "正在读取节点…",
+      "candidates": "直连或 {{node}}",
+      "live": "仅在直连与所选节点之间分流，忽略订阅规则。自动识别 443 端口的可见域名。UDP 走所选节点，不支持时拒绝。",
+      "unavailable": "当前节点不可用，流量已暂停。请重新选择节点，或切回规则模式。",
+      "pin": "识别到 ChatGPT、OpenAI 及其静态资源域名时，固定走所选节点",
+      "enable": "允许并启用",
+      "nodes": "自适应节点",
+      "selectToEnable": "点选节点后启用，当前仍为{{mode}}模式",
+      "search": "搜索节点名称或协议",
+      "clear": "清空搜索",
+      "locate": "定位当前节点",
+      "available": "{{total}} 个可用",
+      "noMatches": "没有匹配的节点，请换个关键词。",
+      "empty": "请在订阅页选择包含静态节点的配置。仅通过代理提供器加载的节点暂不可用。",
+      "blocked": "暂不可用（{{total}}）",
+      "cancel": "取消",
+      "change": "切换节点",
+      "switch": "允许并切换"
     }
   }
 }

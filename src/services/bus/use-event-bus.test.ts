@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 
 import { createStoreReads } from '@/store/store-reads'
+import { takeAdaptiveRequest } from '@/services/cmds'
 
 import { useEventBus } from './use-event-bus'
 
@@ -30,6 +31,7 @@ vi.mock('@/store/app-store-context', () => ({
   useAppReads: () => createStoreReads(dispatch),
 }))
 vi.mock('@/services/cmds', () => ({
+  takeAdaptiveRequest: vi.fn().mockResolvedValue(false),
   getPendingFailures: vi.fn().mockResolvedValue([]),
   getSidecarFailure: vi.fn().mockResolvedValue({ revision: 0, detail: null }),
   getRuntimeState: vi.fn().mockResolvedValue({ mode: 'NotRunning' }),
@@ -54,7 +56,7 @@ it('drains event-only state only after every listener is registered', async () =
       }),
   )
 
-  useEventBus(handleNotice)
+  useEventBus(handleNotice, vi.fn())
   await flush()
   expect(handleNotice).not.toHaveBeenCalled()
 
@@ -73,4 +75,23 @@ it('drains event-only state only after every listener is registered', async () =
     type: 'sidecarFailure/loaded',
     snapshot: { revision: 0, detail: null },
   })
+})
+
+it('consumes a pending adaptive tray request once across cold start and live events', async () => {
+  const open = vi.fn()
+  vi.mocked(takeAdaptiveRequest).mockResolvedValueOnce(true)
+  useEventBus(handleNotice, open)
+  await flush()
+  expect(open).toHaveBeenCalledTimes(1)
+  const event = listen.mock.calls.find(
+    ([name]) => name === 'verge://adaptive-requested',
+  )
+  expect(event).toBeDefined()
+  event?.[1]({ payload: null })
+  await flush()
+  expect(open).toHaveBeenCalledTimes(1)
+  vi.mocked(takeAdaptiveRequest).mockResolvedValueOnce(true)
+  event?.[1]({ payload: null })
+  await flush()
+  expect(open).toHaveBeenCalledTimes(2)
 })

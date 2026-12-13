@@ -4,7 +4,7 @@ use crate::{
     core::{
         CoreManager,
         manager::RunningMode,
-        service::{SERVICE_MANAGER, ServiceStatus, request_runtime_provider_sync},
+        service::{ServiceStatus, request_runtime_provider_sync},
     },
 };
 
@@ -18,34 +18,13 @@ pub enum ServiceInstallOutcome {
     },
 }
 
-async fn execute_service_operation_sync(status: ServiceStatus, error_code: &str) -> CmdResult<ServiceInstallOutcome> {
-    let manager = CoreManager::global();
-    let result = {
-        let _lifecycle = manager.lifecycle_lock.lock().await;
-        if matches!(
-            &status,
-            ServiceStatus::ReinstallRequired | ServiceStatus::ForceReinstallRequired
-        ) {
-            manager
-                .controlled_stop_core_inner()
-                .await
-                .map_err(|error| proxy_aware_coded_error(&error, error_code))?;
-        }
-        SERVICE_MANAGER.handle_service_status(status).await
-    };
-    #[cfg(windows)]
-    return finish_service_installation(result, error_code, async |reason| {
-        manager.continue_with_sidecar(Some(reason)).await
-    })
-    .await;
-
-    #[cfg(not(windows))]
-    result
-        .map(|()| ServiceInstallOutcome::Installed)
-        .map_err(|error| proxy_aware_coded_error(&error, error_code))
+async fn execute_service_operation_sync(_status: ServiceStatus, error_code: &str) -> CmdResult<ServiceInstallOutcome> {
+    Err(proxy_aware_coded_error(
+        &anyhow::anyhow!("This distribution uses its private sidecar. Run with administrator privileges to use TUN."),
+        error_code,
+    ))
 }
-
-#[cfg(any(windows, test))]
+#[cfg(test)]
 async fn finish_service_installation<Fallback>(
     installation: anyhow::Result<()>,
     error_code: &str,
@@ -89,12 +68,11 @@ pub async fn install_service() -> CmdResult<ServiceInstallOutcome> {
 #[tauri::command]
 #[specta::specta]
 pub async fn uninstall_service() -> CmdResult {
-    CoreManager::global()
-        .uninstall_service_and_start_sidecar()
-        .await
-        .map_err(|error| proxy_aware_coded_error(&error, "SERVICE_UNINSTALL_FAILED"))
+    Err(proxy_aware_coded_error(
+        &anyhow::anyhow!("This distribution does not manage system services"),
+        "SERVICE_UNINSTALL_FAILED",
+    ))
 }
-
 #[tauri::command]
 #[specta::specta]
 pub async fn reinstall_service() -> CmdResult<ServiceInstallOutcome> {

@@ -59,6 +59,7 @@ tray:
   ruleMode: Кагыйдә режимы
   globalMode: Глобаль режим
   directMode: Турыдан-туры режим
+  adaptiveMode: Адаптив режим
   outboundModes: Чыгыш режимнары
   rule: Кагыйдә
   direct: Турыдан-туры

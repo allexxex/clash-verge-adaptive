@@ -37,6 +37,8 @@ export const LayoutItem = (props: Props) => {
     >
       <ListItemButton
         ref={sortable?.handleRef}
+        aria-current={match ? 'page' : undefined}
+        data-nav-path={to}
         selected={!!match}
         sx={[
           {

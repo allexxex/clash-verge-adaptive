@@ -49,7 +49,11 @@
       "restarting": "Service installed. Restarting the core through it…",
       "applying": "Applying your system proxy change…",
       "tunTitle": "TUN mode needs the system service",
-      "tunMessage": "TUN mode needs the Clash Verge system service to take over network traffic. Once it is installed, TUN mode will be turned on for you."
+      "tunMessage": "TUN mode needs the Clash Verge system service to take over network traffic. Once it is installed, TUN mode will be turned on for you.",
+      "adaptiveTitle": "Administrator privileges required",
+      "adaptiveWindows": "This distribution runs its own core. To use TUN or change protected system proxy settings, exit this app, then right-click Clash Verge Adaptive and choose Run as administrator. First turn off system proxy and TUN in other proxy apps. The local proxy port remains available without elevation.",
+      "adaptiveMacos": "This distribution runs its own core. TUN requires starting this app as root; see the commands in the included usage guide. Extract the portable archive into a writable directory and keep portable.flag beside the .app bundle. First turn off system proxy and TUN in other proxy apps. The local proxy port remains available without elevation.",
+      "adaptiveLinux": "This distribution runs its own core. TUN requires starting this app as root with access to the current graphical session; see the included usage guide. First turn off system proxy and TUN in other proxy apps. The local proxy port remains available without elevation."
     }
   },
   "feedback": {

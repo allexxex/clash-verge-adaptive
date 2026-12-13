@@ -59,6 +59,7 @@ tray:
   ruleMode: وضع القواعد
   globalMode: الوضع العام
   directMode: الوضع المباشر
+  adaptiveMode: الوضع التكيفي
   outboundModes: أوضاع الخروج
   rule: قاعدة
   direct: مباشر

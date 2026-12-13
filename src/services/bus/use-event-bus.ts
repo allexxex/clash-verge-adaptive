@@ -2,6 +2,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useEffect } from 'react'
 
+import { takeAdaptiveRequest } from '@/services/cmds'
 import { revalidateQueries } from '@/services/query-client'
 import { useAppDispatch, useAppReads } from '@/store/app-store-context'
 
@@ -14,6 +15,7 @@ import { createEventBus } from './create-bus-handlers'
  */
 export const useEventBus = (
   handleNotice: (payload: [string, string]) => void,
+  openAdaptive: () => void,
 ) => {
   const dispatch = useAppDispatch()
   const reads = useAppReads()
@@ -27,15 +29,25 @@ export const useEventBus = (
       void reads.readRunState().catch(() => {})
     }
 
+    let disposed = false
+    const readAdaptiveRequest = () => {
+      void takeAdaptiveRequest()
+        .then((requested) => {
+          if (requested && !disposed) openAdaptive()
+        })
+        .catch((error) =>
+          console.error('Cannot read adaptive tray request', error),
+        )
+    }
     const bus = createEventBus({
       dispatch,
       handleNotice,
       revalidateKeys,
       readPendingFailures,
       readRunState,
+      readAdaptiveRequest,
     })
 
-    let disposed = false
     const unlisteners: UnlistenFn[] = []
     const registrations = (
       Object.keys(bus.handlers) as Array<keyof typeof bus.handlers>
@@ -66,5 +78,5 @@ export const useEventBus = (
       for (const unlisten of unlisteners.splice(0)) unlisten()
       void unlistenFocus.then((unlisten) => unlisten())
     }
-  }, [dispatch, handleNotice, reads])
+  }, [dispatch, handleNotice, openAdaptive, reads])
 }

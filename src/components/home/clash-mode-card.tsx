@@ -1,36 +1,16 @@
-import {
-  DirectionsRounded,
-  LanguageRounded,
-  MultipleStopRounded,
-} from '@mui/icons-material'
-import { Box, Paper, Stack, Typography } from '@mui/material'
-import { useLockFn } from 'ahooks'
-import { type ReactNode, useState } from 'react'
+import DirectionsRounded from '@mui/icons-material/DirectionsRounded'
+import LanguageRounded from '@mui/icons-material/LanguageRounded'
+import MultipleStopRounded from '@mui/icons-material/MultipleStopRounded'
+import RouteRounded from '@mui/icons-material/RouteRounded'
+import { Box, Button, ButtonBase, Stack, Typography } from '@mui/material'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { BaseConfig } from 'tauri-plugin-mihomo-api'
 
-import { useClashMode, useRuntimeConfig } from '@/hooks/use-clash'
-import {
-  useAppRefreshers,
-  useClashConfigData,
-  useCoreDataStatus,
-} from '@/providers/app-data-context'
-import { patchClashMode } from '@/services/cmds'
-import { mutate } from '@/services/mutate'
-import { showNotice } from '@/services/notice-service'
-import { setCacheData } from '@/services/query-client'
 import type { TranslationKey } from '@/types/generated/i18n-keys'
 
-const CLASH_MODES = ['rule', 'global', 'direct'] as const
-type ClashMode = (typeof CLASH_MODES)[number]
-
-const isClashMode = (mode: string): mode is ClashMode =>
-  (CLASH_MODES as readonly string[]).includes(mode)
-
-const toClashMode = (mode?: string | null) => {
-  const normalized = mode?.toLowerCase()
-  return normalized && isClashMode(normalized) ? normalized : undefined
-}
+import { AdaptiveRoutingDialog } from './adaptive-routing-dialog'
+import { CLASH_MODES, type ClashMode } from './clash-mode-model'
+import { useModeControls } from './use-mode-controls'
 
 const MODE_META: Record<
   ClashMode,
@@ -48,75 +28,64 @@ const MODE_META: Record<
     label: 'home.components.clashMode.labels.direct',
     description: 'home.components.clashMode.descriptions.direct',
   },
+  adaptive: {
+    label: 'home.components.clashMode.labels.adaptive',
+    description: 'home.components.clashMode.descriptions.adaptive',
+  },
 }
 
 const MODE_ICONS: Record<ClashMode, ReactNode> = {
   rule: <MultipleStopRounded fontSize="small" />,
   global: <LanguageRounded fontSize="small" />,
   direct: <DirectionsRounded fontSize="small" />,
+  adaptive: <RouteRounded fontSize="small" />,
 }
 
-export const ClashModeCard = () => {
+export const ClashModeCard = ({ preview = false }: { preview?: boolean }) => {
   const { t } = useTranslation()
-  const { clashConfig } = useClashConfigData()
-  const { isCoreDataPending } = useCoreDataStatus()
-  const { refreshClashConfig } = useAppRefreshers()
-
-  const [optimisticMode, setOptimisticMode] = useState<ClashMode | null>(null)
-
-  const controllerMode = toClashMode(clashConfig?.mode)
-  const needFallback = !controllerMode
-  const { data: runtimeConfig, isPending: isRuntimeConfigPending } =
-    useRuntimeConfig(needFallback)
-  const runtimeMode = toClashMode(runtimeConfig?.mode)
   const {
-    data: backendMode,
-    isPending: isBackendModePending,
-    refetch: refetchBackendMode,
-  } = useClashMode(needFallback)
-  // Saved config is refreshed on mode changes; runtime config may be stale.
-  const fallbackMode = toClashMode(backendMode) ?? runtimeMode
-
-  const resolvedMode = controllerMode ?? fallbackMode
-  const currentMode = optimisticMode ?? resolvedMode
-
-  const modeDescription = currentMode
-    ? t(MODE_META[currentMode].description)
-    : isCoreDataPending || isRuntimeConfigPending || isBackendModePending
-      ? '\u00A0'
-      : t('home.components.clashMode.errors.communication')
-
-  const onChangeMode = useLockFn(async (mode: ClashMode) => {
-    if (mode === currentMode) return
-
-    setOptimisticMode(mode)
-    try {
-      await mutate(() => patchClashMode(mode), {
-        id: 'patch-clash-mode',
-        errorNotice: false,
-      })
-    } catch (error) {
-      setOptimisticMode(null)
-      showNotice.error(error)
-      return
-    }
-
-    // Write through the live cache to avoid flashing the old mode during refetch.
-    setCacheData<BaseConfig>(['getClashConfig'], (old) =>
-      old ? { ...old, mode } : old,
-    )
-    await Promise.allSettled([refreshClashConfig(), refetchBackendMode()])
-    setOptimisticMode(null)
-  })
+    currentMode,
+    exit,
+    adaptiveOpen,
+    setAdaptiveOpen,
+    onChangeMode,
+    activate,
+    switching,
+    pending,
+  } = useModeControls()
+  const modeDescription =
+    currentMode === 'adaptive'
+      ? exit
+        ? t('home.components.clashMode.descriptions.adaptive', { node: exit })
+        : t('home.components.adaptiveRouting.unavailable')
+      : currentMode
+        ? t(MODE_META[currentMode].description)
+        : pending
+          ? '\u00A0'
+          : t('home.components.clashMode.errors.communication')
 
   const buttonStyles = (mode: ClashMode) => ({
     cursor: 'pointer',
-    px: 2,
+    px: { xs: 0.75, md: 1.5 },
+    minWidth: 0,
+    whiteSpace: 'nowrap',
     py: 1.2,
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 1,
+    '@container (max-width: 400px)': {
+      flexDirection: 'column',
+      gap: 0.5,
+      px: 0.5,
+      flex: '1 1 0',
+      '& .MuiTypography-root': {
+        fontSize: '0.8rem',
+        maxWidth: '100%',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+      },
+    },
     bgcolor: mode === currentMode ? 'primary.main' : 'background.paper',
     color: mode === currentMode ? 'primary.contrastText' : 'text.primary',
     borderRadius: 1.5,
@@ -160,10 +129,17 @@ export const ClashModeCard = () => {
   }
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
+    <Box
+      sx={{
+        display: 'flex',
+        flexDirection: 'column',
+        width: '100%',
+        containerType: 'inline-size',
+      }}
+    >
       <Stack
         direction="row"
-        spacing={1}
+        spacing={0.5}
         sx={{
           display: 'flex',
           justifyContent: 'center',
@@ -172,26 +148,49 @@ export const ClashModeCard = () => {
           zIndex: 2,
         }}
       >
-        {CLASH_MODES.map((mode) => (
-          <Paper
-            key={mode}
-            elevation={mode === currentMode ? 2 : 0}
-            onClick={() => onChangeMode(mode)}
-            sx={buttonStyles(mode)}
-          >
-            {MODE_ICONS[mode]}
-            <Typography
-              variant="body2"
-              sx={{
-                textTransform: 'capitalize',
-                fontWeight: mode === currentMode ? 600 : 400,
-              }}
+        {CLASH_MODES.filter((mode) => !preview || mode !== 'adaptive').map(
+          (mode) => (
+            <ButtonBase
+              key={mode}
+              data-clash-mode={mode}
+              title={t(MODE_META[mode].label)}
+              aria-pressed={mode === currentMode}
+              disabled={switching}
+              onClick={() => onChangeMode(mode)}
+              sx={buttonStyles(mode)}
             >
-              {t(MODE_META[mode].label)}
-            </Typography>
-          </Paper>
-        ))}
+              {MODE_ICONS[mode]}
+              <Typography
+                variant="body2"
+                sx={{
+                  textTransform: 'capitalize',
+                  fontWeight: mode === currentMode ? 600 : 400,
+                }}
+              >
+                {t(MODE_META[mode].label)}
+              </Typography>
+            </ButtonBase>
+          ),
+        )}
       </Stack>
+
+      {preview && (
+        <Button
+          startIcon={<RouteRounded />}
+          onClick={() => setAdaptiveOpen(true)}
+          sx={{ alignSelf: 'center' }}
+        >
+          {t('home.components.adaptiveRouting.title')}
+        </Button>
+      )}
+      {adaptiveOpen && (
+        <AdaptiveRoutingDialog
+          open
+          applying={switching}
+          onClose={() => setAdaptiveOpen(false)}
+          onApply={preview ? undefined : activate}
+        />
+      )}
 
       <Box
         sx={{

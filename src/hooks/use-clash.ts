@@ -4,6 +4,7 @@ import { useCallback } from 'react'
 import { getVersion } from 'tauri-plugin-mihomo-api'
 
 import {
+  getAdaptiveSelection,
   getClashInfo,
   getClashMode,
   getRuntimeConfig,
@@ -86,13 +87,22 @@ export const useClashMode = (shouldFetch: boolean = true) => {
   })
 }
 
-export const useClash = () => {
-  const { data: clash } = useRuntimeConfig()
+export const useAdaptiveSelection = (enabled: boolean) =>
+  useQuery({
+    queryKey: ['getAdaptiveSelection'],
+    queryFn: getAdaptiveSelection,
+    enabled,
+  })
 
-  const { data: versionData, refetch: mutateVersion } = useQuery({
+export const useCoreVersion = () =>
+  useQuery({
     queryKey: ['getVersion'],
     queryFn: getVersion,
   })
+
+export const useClash = () => {
+  const { data: clash } = useRuntimeConfig()
+  const { data: versionData, refetch: mutateVersion } = useCoreVersion()
 
   // Stable identity: consumers pass mutateClash into their own callbacks.
   // revalidateQuery hits the same cache key refetch would, without capturing

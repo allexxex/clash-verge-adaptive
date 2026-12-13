@@ -3,8 +3,12 @@ import { Box, Button, ButtonGroup, Typography } from '@mui/material'
 import { useLockFn } from 'ahooks'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useLocation, useNavigate } from 'react-router'
 
 import { BaseDialog, BasePage, TooltipIcon } from '@/components/base'
+import { AdaptiveNodePicker } from '@/components/home/adaptive-routing-dialog'
+import { CLASH_MODES } from '@/components/home/clash-mode-model'
+import { useModeControls } from '@/components/home/use-mode-controls'
 import { ProviderButton } from '@/components/proxy/provider-button'
 import {
   parseChainConfigItems,
@@ -12,29 +16,36 @@ import {
 } from '@/components/proxy/proxy-chain-model'
 import { ProxyGroups } from '@/components/proxy/proxy-groups'
 import {
-  useAppRefreshers,
-  useClashConfigData,
-} from '@/providers/app-data-context'
-import {
   getRuntimeProxyChainConfig,
-  patchClashMode,
   updateProxyChainConfigInRuntime,
 } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
 import { debugLog } from '@/utils/debug'
 
-const MODES = ['rule', 'global', 'direct'] as const
-type Mode = (typeof MODES)[number]
-const MODE_SET = new Set<string>(MODES)
-const isMode = (value: unknown): value is Mode =>
-  typeof value === 'string' && MODE_SET.has(value)
-
 const ProxyPage = () => {
   const { t } = useTranslation()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const {
+    currentMode,
+    exit,
+    adaptiveOpen,
+    setAdaptiveOpen,
+    onChangeMode,
+    activate,
+    switching,
+  } = useModeControls()
+  const adaptive = currentMode === 'adaptive'
+  const showNodes = adaptive || adaptiveOpen
+  useEffect(() => {
+    if (!location.state?.openAdaptive) return
+    setAdaptiveOpen(!adaptive)
+    void navigate('/proxies', { replace: true, state: null })
+  }, [adaptive, location.state, navigate, setAdaptiveOpen])
 
   // 从 localStorage 恢复链式代理按钮状态
-  const [isChainMode, setIsChainMode] = useState(() => {
+  const [chainEnabled, setIsChainMode] = useState(() => {
     try {
       const saved = localStorage.getItem('proxy-chain-mode-enabled')
       return saved === 'true'
@@ -48,25 +59,8 @@ const ProxyPage = () => {
     ProxyChainItem[] | null
   >(null)
 
-  const { clashConfig } = useClashConfigData()
-  const { refreshClashConfig } = useAppRefreshers()
-
-  const normalizedMode = clashConfig?.mode?.toLowerCase()
-  const curMode = isMode(normalizedMode) ? normalizedMode : undefined
+  const isChainMode = chainEnabled && !showNodes
   const chainWarning = t('proxies.page.chain.warning')
-
-  const onChangeMode = useLockFn(async (mode: Mode) => {
-    try {
-      // patchClashMode 在后端 PATCH 失败时会 reject，需提示用户而非静默失败
-      await mutate(() => patchClashMode(mode), {
-        id: 'patch-clash-mode',
-        errorNotice: false,
-      })
-      await refreshClashConfig()
-    } catch (error) {
-      showNotice.error(error)
-    }
-  })
 
   const applyChainMode = (enabled: boolean) => {
     setIsChainMode(enabled)
@@ -136,18 +130,14 @@ const ProxyPage = () => {
     }
   }, [isChainMode])
 
-  useEffect(() => {
-    if (normalizedMode && !isMode(normalizedMode)) {
-      onChangeMode('rule').catch(() => {})
-    }
-  }, [normalizedMode, onChangeMode])
-
   return (
     <BasePage
       full
       contentStyle={{ height: '100%' }}
       title={
-        isChainMode ? (
+        showNodes ? (
+          t('home.components.adaptiveRouting.nodes')
+        ) : isChainMode ? (
           <Box
             component="span"
             data-tauri-drag-region="true"
@@ -166,18 +156,42 @@ const ProxyPage = () => {
         )
       }
       header={
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          <ProviderButton />
+        <Box
+          className="proxy-mode-toolbar"
+          sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}
+        >
+          {!showNodes && <ProviderButton />}
 
-          <ButtonGroup size="small">
-            {MODES.map((mode) => (
+          <ButtonGroup
+            size="small"
+            sx={{ flexShrink: 0 }}
+            className="proxy-mode-options"
+          >
+            {CLASH_MODES.map((mode) => (
               <Button
                 key={mode}
-                variant={mode === curMode ? 'contained' : 'outlined'}
-                onClick={() => onChangeMode(mode)}
-                sx={{ textTransform: 'capitalize' }}
+                data-clash-mode={mode}
+                aria-pressed={mode === currentMode}
+                variant={mode === currentMode ? 'contained' : 'outlined'}
+                disabled={switching}
+                title={
+                  mode === 'adaptive' && adaptive
+                    ? exit
+                      ? t('home.components.clashMode.descriptions.adaptive', {
+                          node: exit,
+                        })
+                      : t('home.components.adaptiveRouting.unavailable')
+                    : undefined
+                }
+                onClick={() => {
+                  if (adaptive && mode === 'adaptive') return
+                  void onChangeMode(mode)
+                }}
+                sx={{ textTransform: 'capitalize', whiteSpace: 'nowrap' }}
               >
-                {t(`proxies.page.modes.${mode}`)}
+                {mode === 'adaptive'
+                  ? t('home.components.clashMode.labels.adaptive')
+                  : t(`proxies.page.modes.${mode}`)}
               </Button>
             ))}
           </ButtonGroup>
@@ -185,8 +199,16 @@ const ProxyPage = () => {
           <Button
             size="small"
             variant={isChainMode ? 'contained' : 'outlined'}
+            disabled={showNodes}
+            aria-label={t('proxies.page.actions.toggleChain')}
+            title={
+              showNodes
+                ? t('home.components.adaptiveRouting.issues.chained')
+                : t('proxies.page.actions.toggleChain')
+            }
+            className="proxy-mode-action"
             onClick={onToggleChainMode}
-            sx={{ ml: 1 }}
+            sx={{ ml: { xs: 0, md: 1 }, flexShrink: 0 }}
             startIcon={
               isChainMode ? (
                 <LanRounded fontSize="small" />
@@ -195,17 +217,28 @@ const ProxyPage = () => {
               )
             }
           >
-            {t('proxies.page.actions.toggleChain')}
+            <span className="proxy-mode-action-label">
+              {t('proxies.page.actions.toggleChain')}
+            </span>
           </Button>
         </Box>
       }
     >
-      <ProxyGroups
-        mode={curMode ?? 'rule'}
-        isChainMode={isChainMode}
-        chainConfigItems={chainConfigItems}
-        onExitChainMode={onExitChainMode}
-      />
+      {showNodes ? (
+        <AdaptiveNodePicker
+          inline
+          applying={switching}
+          onClose={adaptive ? undefined : () => setAdaptiveOpen(false)}
+          onApply={activate}
+        />
+      ) : (
+        <ProxyGroups
+          mode={currentMode ?? 'rule'}
+          isChainMode={isChainMode}
+          chainConfigItems={chainConfigItems}
+          onExitChainMode={onExitChainMode}
+        />
+      )}
       <BaseDialog
         open={chainConfirmOpen}
         title={t('proxies.page.actions.toggleChain')}

@@ -24,6 +24,7 @@ export interface BusHandlerDeps {
   readPendingFailures: () => void
   /** Re-read the run-state snapshot into the store. */
   readRunState: () => void
+  readAdaptiveRequest: () => void
 }
 
 /**
@@ -57,6 +58,7 @@ export const createEventBus = (deps: BusHandlerDeps) => {
         'getClashConfig',
         'getClashInfo',
         'getClashMode',
+        'getAdaptiveSelection',
         'getRuntimeConfig',
         'getRules',
         'getRuleProviders',
@@ -81,6 +83,7 @@ export const createEventBus = (deps: BusHandlerDeps) => {
       if (payload.mode !== 'NotRunning') forgetShownStartupError()
     },
     'verge://pending-failures-changed': () => deps.readPendingFailures(),
+    'verge://adaptive-requested': () => deps.readAdaptiveRequest(),
     [TEST_ALL_EVENT]: () => deps.dispatch({ type: 'testAll/requested' }),
   }
 
@@ -90,6 +93,7 @@ export const createEventBus = (deps: BusHandlerDeps) => {
     deps.readRunState()
     deps.revalidateKeys(['getVergeConfig'])
     deps.readPendingFailures()
+    deps.readAdaptiveRequest()
     deps.handleNotice(['dns_override::auto_disabled', ''])
     deps.handleNotice(['enhance::discarded_keys', ''])
     deps.handleNotice(['service_core::sidecar_fallback', ''])

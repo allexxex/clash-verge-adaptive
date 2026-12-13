@@ -65,12 +65,11 @@ pub async fn install_update(
     version: std::string::String,
     on_event: Channel<DownloadEvent>,
 ) -> CmdResult<InstallUpdateOutcome> {
-    SilentUpdater::global()
-        .install_update(&app_handle, &version, |event| {
-            let _ = on_event.send(event);
-        })
-        .await
-        .stringify_err()
+    let _ = (app_handle, version, on_event);
+    Err(anyhow::anyhow!(
+        "In-app updates are disabled for this distribution. Download a release from its GitHub repository."
+    ))
+    .stringify_err()
 }
 
 #[tauri::command]

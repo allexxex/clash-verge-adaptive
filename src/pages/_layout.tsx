@@ -74,7 +74,10 @@ const Layout = () => {
     [navigate],
   )
 
-  useEventBus(handleNotice)
+  const openAdaptive = useCallback(() => {
+    void navigate('/proxies', { state: { openAdaptive: true } })
+  }, [navigate])
+  useEventBus(handleNotice, openAdaptive)
   usePendingFailures()
 
   useEffect(() => {

@@ -147,13 +147,54 @@
       "labels": {
         "rule": "Rule",
         "global": "Global",
-        "direct": "Direct"
+        "direct": "Direct",
+        "adaptive": "Adaptive"
       },
       "descriptions": {
         "rule": "Automatically choose proxies according to the rule set.",
         "global": "Forward all network requests through the selected proxy.",
-        "direct": "Bypass the proxy and connect to the internet directly."
+        "direct": "Bypass the proxy and connect to the internet directly.",
+        "adaptive": "Independent rules · DIRECT or {{node}} · Choose Adaptive to switch nodes"
       }
+    },
+    "adaptiveRouting": {
+      "none": "Select a node",
+      "probeOptIn": "Allow additional TLS probes",
+      "probeDetails": "Adaptive reads visible hostnames from TLS and QUIC handshakes on port 443. Hysteria2, VMess and VLESS can try separate TLS handshakes for unpinned domains on TCP port 443. Both paths may see the domain. Only the winning path carries application data. This also applies when switching between these nodes.",
+      "export": "Export test configuration",
+      "close": "Close",
+      "title": "Adaptive routing",
+      "snapshot": "The file contains the selected node's connection settings and an isolated test configuration. Keep it private and export again after changing nodes. It uses local port 17898 with TUN and controller listeners disabled.",
+      "exportOnly": "Choose a node to export an isolated test configuration. Your active mode is unchanged. ChatGPT, OpenAI and UDP use this node.",
+      "issues": {
+        "chained": "The selected node uses chaining, multiplexing or TCP Fast Open. This test requires independent connection setup.",
+        "noSelection": "Select an available node.",
+        "missingDefinition": "The selected node must have a unique static definition in this profile.",
+        "unsupportedProtocol": "Supported protocols are Hysteria2, VMess, VLESS, HTTP and SOCKS5.",
+        "unsupportedTransport": "Adaptive supports VMess and VLESS over TCP or WebSocket (WS).",
+        "incompatibleCore": "The active core does not support adaptive routing.",
+        "missingProbe": "The current core lacks TLS probes for this protocol. Use the bundled core.",
+        "probeConsent": "Confirm the extra TLS probes to continue.",
+        "nameConflict": "The node name is reserved or contains a comma, control character, or leading or trailing whitespace."
+      },
+      "loading": "Loading nodes…",
+      "candidates": "DIRECT or {{node}}",
+      "live": "Adaptive uses DIRECT and the selected node, ignores profile rules and detects visible hostnames on port 443. UDP uses the node or is rejected if unsupported.",
+      "unavailable": "Traffic is paused. Choose a valid node or switch back to Rule mode.",
+      "pin": "Use this node for recognized ChatGPT, OpenAI and related asset domains",
+      "enable": "Allow and enable",
+      "nodes": "Adaptive nodes",
+      "selectToEnable": "Choose a node to start. {{mode}} mode is still active.",
+      "search": "Search by node or protocol",
+      "clear": "Clear search",
+      "locate": "Locate selected node",
+      "available": "{{total}} available",
+      "noMatches": "No matches. Try another search.",
+      "empty": "Select a profile with static nodes. Provider-only nodes are currently unavailable.",
+      "blocked": "Unavailable ({{total}})",
+      "cancel": "Cancel",
+      "change": "Change node",
+      "switch": "Allow and switch"
     }
   }
 }

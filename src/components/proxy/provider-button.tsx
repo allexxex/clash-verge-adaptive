@@ -142,6 +142,9 @@ export const ProviderButton = () => {
         variant="outlined"
         size="small"
         startIcon={<StorageOutlined />}
+        className="proxy-mode-action"
+        aria-label={t('proxies.page.provider.title')}
+        title={t('proxies.page.provider.title')}
         onClick={() => setOpen(true)}
         disabled={providerUnavailable}
         color={providerUnavailable ? 'warning' : 'primary'}
@@ -155,7 +158,9 @@ export const ProviderButton = () => {
           }),
         }}
       >
-        {t('proxies.page.provider.title')}
+        <span className="proxy-mode-action-label">
+          {t('proxies.page.provider.title')}
+        </span>
       </Button>
 
       <Dialog open={open} onClose={handleClose} maxWidth="sm" fullWidth>

@@ -59,6 +59,7 @@ tray:
   ruleMode: ルールモード
   globalMode: グローバルモード
   directMode: ダイレクトモード
+  adaptiveMode: 適応モード
   outboundModes: アウトバウンドモード
   rule: ルール
   direct: ダイレクト

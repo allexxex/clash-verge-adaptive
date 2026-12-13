@@ -42,7 +42,7 @@ pub async fn restart_app() {
     app_handle.restart();
 }
 
-fn after_change_clash_mode() {
+pub(super) fn after_change_clash_mode() {
     AsyncHandler::spawn(move || async {
         if let Err(err) = handle::Handle::mihomo().close_all_connections().await {
             logging!(
@@ -56,8 +56,26 @@ fn after_change_clash_mode() {
 
 /// Propagates mihomo PATCH failures so the frontend can roll back its optimistic mode.
 pub async fn change_clash_mode(mode: String) -> Result<(), String> {
+    if !matches!(mode.as_str(), "rule" | "global" | "direct") {
+        return Err("Select a node before enabling adaptive routing".into());
+    }
     let mut mapping = Mapping::new();
     mapping.insert(Value::from("mode"), Value::from(mode.as_str()));
+    if Config::clash().await.data_arc().get_mode().as_deref() == Some("adaptive") {
+        super::patch_clash(&mapping)
+            .await
+            .map_err(|error| String::from(error.to_string()))?;
+        if mode.as_str() == "global"
+            && let Err(err) = crate::config::profiles::leave_default_global_exit().await
+        {
+            logging!(warn, Type::Core, "Failed to restore GLOBAL: {err:#}");
+        }
+        announce(Refresh::Proxies);
+        if Config::verge().await.data_arc().auto_close_connection.unwrap_or(false) {
+            after_change_clash_mode();
+        }
+        return Ok(());
+    }
     let json_value = serde_json::json!({
         "mode": mode
     });

@@ -29,6 +29,7 @@ import {
   getConnectionSource,
   getConnectionStartTime,
   getConnectionTypeLabel,
+  getDecisionKey,
 } from './connection-row-view'
 import type { ConnectionRuleKind } from './connection-rule'
 
@@ -133,6 +134,7 @@ const sameStaticConnection = (
   left.chains === right.chains &&
   left.rule === right.rule &&
   left.rulePayload === right.rulePayload &&
+  left.destinationDecision === right.destinationDecision &&
   left.start === right.start
 
 const sameTrafficConnection = (
@@ -320,7 +322,7 @@ const RowComponent = memo(
     virtualTop,
   }: RowComponentProps) {
     const handleClick = useCallback(
-      (event: ReactMouseEvent<HTMLDivElement>) => {
+      (event: ReactMouseEvent<HTMLButtonElement>) => {
         const field =
           event.target instanceof Element
             ? event.target.closest<HTMLElement>('[data-connection-field]')
@@ -338,13 +340,28 @@ const RowComponent = memo(
       },
       [onShowDetail, row.id],
     )
-    const snapshot = getSnapshot(row)
+    const base = getSnapshot(row)
+    const { t } = useTranslation()
+    const decision = getDecisionKey(row.destinationDecision, row.metadata.host)
+    const snapshot = decision
+      ? { ...base, ruleText: `${base.ruleText} · ${t(decision)}` }
+      : base
 
     return (
-      <div
+      <button
+        type="button"
         style={{
           display: 'flex',
           position: 'absolute',
+          margin: 0,
+          padding: 0,
+          background: 'transparent',
+          border: 0,
+          width: '100%',
+          font: 'inherit',
+          color: 'inherit',
+          textAlign: 'inherit',
+          userSelect: 'text',
           top: virtualTop,
           left: 0,
           right: 0,
@@ -355,9 +372,16 @@ const RowComponent = memo(
         onClick={handleClick}
       >
         {columns.map((column) => (
-          <div
+          <span
             key={column.field}
             data-connection-field={column.field}
+            title={
+              column.field === 'chains'
+                ? `${snapshot.chainsText}\n${snapshot.ruleText}`
+                : column.field === 'rule'
+                  ? snapshot.ruleText
+                  : undefined
+            }
             style={{
               boxSizing: 'border-box',
               flex: `0 0 ${column.size}px`,
@@ -375,9 +399,9 @@ const RowComponent = memo(
             }}
           >
             {renderCell(column, row, snapshot)}
-          </div>
+          </span>
         ))}
-      </div>
+      </button>
     )
   },
   (prev, next) =>
@@ -596,10 +620,9 @@ export const ConnectionTable = (props: Props) => {
     const element = scrollContainerRef.current
     if (!element) return
 
-    const maxScrollTop = Math.max(
-      0,
-      element.scrollHeight - element.clientHeight,
-    )
+    const maxScrollTop = connections.length
+      ? Math.max(0, element.scrollHeight - element.clientHeight)
+      : 0
     if (element.scrollTop <= maxScrollTop) return
 
     element.scrollTop = maxScrollTop
@@ -763,7 +786,7 @@ export const ConnectionTable = (props: Props) => {
   )
 
   const handleResizeMouseDown = useCallback(
-    (column: DisplayColumn, event: ReactMouseEvent<HTMLDivElement>) => {
+    (column: DisplayColumn, event: ReactMouseEvent<HTMLHRElement>) => {
       event.preventDefault()
       event.stopPropagation()
       startResize(
@@ -778,7 +801,7 @@ export const ConnectionTable = (props: Props) => {
   )
 
   const handleResizeTouchStart = useCallback(
-    (column: DisplayColumn, event: ReactTouchEvent<HTMLDivElement>) => {
+    (column: DisplayColumn, event: ReactTouchEvent<HTMLHRElement>) => {
       event.stopPropagation()
       const touch = event.touches[0]
       if (!touch) return
@@ -903,7 +926,33 @@ export const ConnectionTable = (props: Props) => {
                         </span>
                       ) : null}
                     </button>
-                    <div
+                    <hr
+                      tabIndex={0}
+                      aria-label={column.headerName}
+                      aria-orientation="vertical"
+                      aria-valuemin={column.minWidth}
+                      aria-valuemax={column.maxWidth}
+                      aria-valuenow={column.size}
+                      onKeyDown={(event) => {
+                        if (
+                          event.key !== 'ArrowLeft' &&
+                          event.key !== 'ArrowRight'
+                        )
+                          return
+                        event.preventDefault()
+                        const delta = event.key === 'ArrowRight' ? 16 : -16
+                        const width = Math.max(
+                          column.minWidth,
+                          column.size + delta,
+                        )
+                        setColumnWidths((prev) => ({
+                          ...(prev ?? {}),
+                          [column.field]: Math.min(
+                            column.maxWidth ?? width,
+                            width,
+                          ),
+                        }))
+                      }}
                       onMouseDown={(event) =>
                         handleResizeMouseDown(column, event)
                       }
@@ -912,6 +961,9 @@ export const ConnectionTable = (props: Props) => {
                       }
                       style={{
                         cursor: 'col-resize',
+                        border: 0,
+                        margin: 0,
+                        padding: 0,
                         position: 'absolute',
                         right: 0,
                         top: 0,

@@ -59,6 +59,7 @@ tray:
   ruleMode: 규칙 모드
   globalMode: 전역 모드
   directMode: 직접 모드
+  adaptiveMode: 적응형 모드
   outboundModes: 아웃바운드 모드
   rule: 규칙
   direct: 직접

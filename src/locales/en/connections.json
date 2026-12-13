@@ -3,6 +3,15 @@
     "title": "Connections"
   },
   "components": {
+    "decision": {
+      "race": "TCP race",
+      "cache": "Cached route",
+      "correction": "Route corrected after failure",
+      "fallback": "Fallback",
+      "ipOnly": "IP fallback (no hostname)",
+      "manual": "Manual override",
+      "tls-probe": "TLS probe"
+    },
     "fields": {
       "host": "Host",
       "dlSpeed": "DL Speed",

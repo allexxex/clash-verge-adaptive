@@ -143,6 +143,24 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
           />
           <LogoSvg fill={isDark ? 'white' : 'black'} />
         </div>
+        {!isCollapsed && (
+          <Box
+            component="span"
+            data-tauri-drag-region="true"
+            sx={{
+              position: 'absolute',
+              left: 55,
+              bottom: 1,
+              fontSize: 10.5,
+              fontWeight: 600,
+              letterSpacing: '0.08em',
+              color: 'primary.main',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            Adaptive · Plus
+          </Box>
+        )}
         <UpdateButton className="the-newbtn" />
       </div>
 

@@ -1,0 +1,24 @@
+[package]
+name = "clash-verge-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+tauri.workspace = true
+tauri-plugin-clash-verge-sysinfo = { workspace = true }
+tauri-plugin-clipboard-manager = { workspace = true }
+tauri-plugin-shell = "2.6.0"
+tauri-plugin-opener = "2.7.3"
+tauri-plugin-dialog = { version = "2.9.0", default-features = false, features = ["gtk3"] }
+tauri-plugin-fs = "2.8.0"
+tauri-plugin-deep-link = "2.6.3"
+tauri-plugin-notification = "2.8.1"
+tauri-plugin-http = "2.10.0"
+tauri-plugin-mihomo = { git = "https://github.com/clash-verge-rev/tauri-plugin-mihomo", rev = "7e4fa8642cf6c394ed88b5a969420d8eab60087f" }
+tauri-plugin-global-shortcut = "2.4.1"
+tauri-plugin-updater = "2.14.1"
+
+[lints]
+workspace = true

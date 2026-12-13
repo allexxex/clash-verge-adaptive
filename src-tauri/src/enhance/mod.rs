@@ -1,3 +1,4 @@
+pub(crate) mod adaptive;
 mod chain;
 
 use self::chain::load_chain_item;
@@ -23,6 +24,7 @@ use tristr::alias::String;
 
 struct ConfigValues {
     render: RenderSettings,
+    adaptive: Option<adaptive::Selection>,
     enable_dns_settings: bool,
     dns_override_confirmation: Option<String>,
 }
@@ -76,7 +78,14 @@ async fn chain_item_or_default(
 async fn get_config_values(profile_uid: &str) -> ConfigValues {
     let clash = Config::clash().await;
     let clash_arc = clash.latest_arc();
-    let clash_config = clash_arc.0.clone();
+    let mut clash_config = clash_arc.0.clone();
+    let adaptive = if clash_arc.get_mode().as_deref() == Some("adaptive") {
+        clash_config.insert("mode".into(), "rule".into());
+        Some(adaptive::Selection::read(&clash_config).unwrap_or_default())
+    } else {
+        None
+    };
+    clash_config.remove(adaptive::KEY);
     drop(clash_arc);
     drop(clash);
 
@@ -113,6 +122,7 @@ async fn get_config_values(profile_uid: &str) -> ConfigValues {
     drop(verge);
 
     ConfigValues {
+        adaptive,
         render: RenderSettings {
             clash_config,
             enable_tun,
@@ -259,7 +269,7 @@ pub async fn render_runtime_config(
     );
     let dns_config = read_dns_settings(dns_override.enabled).await;
     let RenderedConfig {
-        config,
+        mut config,
         exists_keys,
         logs,
         discarded_keys,
@@ -271,6 +281,15 @@ pub async fn render_runtime_config(
     )
     .await;
     notify_discarded_keys(discarded_keys);
+    if let Some(selection) = settings.adaptive {
+        if let Err(error) = adaptive::apply(&mut config, &selection, profile_uid, dns_override.enabled) {
+            clash_verge_logging::logging!(
+                warn,
+                clash_verge_logging::Type::Config,
+                "Adaptive selection unavailable: {error:#}"
+            );
+        }
+    }
 
     Ok((config, exists_keys, logs, dns_override))
 }

@@ -5,13 +5,9 @@
   "windows": ["main"],
   "permissions": [
     "global-shortcut:default",
-    "updater:default",
     "dialog:default",
     "dialog:allow-ask",
     "dialog:allow-message",
-    "updater:default",
-    "updater:allow-check",
-    "updater:allow-download-and-install",
     "deep-link:default",
     "autostart:allow-enable",
     "autostart:allow-disable",
@@ -24,7 +20,14 @@
     "http:allow-fetch",
     {
       "identifier": "http:default",
-      "allow": [{ "url": "https://*/*" }, { "url": "http://*/*" }]
+      "allow": [
+        {
+          "url": "https://*/*"
+        },
+        {
+          "url": "http://*/*"
+        }
+      ]
     },
     "mihomo:default"
   ]

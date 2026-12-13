@@ -63,6 +63,7 @@ export const ProxyGroupHeaderBlock = ({
   return (
     <Box
       ref={setRef}
+      data-proxy-group-block={block}
       // The header button already handles keyboard use; keep the block out of the tab order.
       tabIndex={-1}
       sx={[

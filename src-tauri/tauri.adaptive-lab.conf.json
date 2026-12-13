@@ -1,0 +1,40 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "version": "2.6.0",
+  "productName": "Clash Verge Adaptive Preview",
+  "identifier": "io.github.clash-verge-rev.adaptive-lab",
+  "build": {
+    "beforeBuildCommand": "pnpm adaptive:preview:build",
+    "frontendDist": "../target/adaptive-preview",
+    "beforeDevCommand": "pnpm adaptive:preview",
+    "devUrl": "http://127.0.0.1:15387/",
+    "removeUnusedCommands": false
+  },
+  "bundle": {
+    "active": false,
+    "externalBin": [],
+    "resources": [],
+    "createUpdaterArtifacts": false
+  },
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": [] } },
+    "updater": { "endpoints": [] }
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "adaptive-preview",
+        "title": "Clash Verge Adaptive Preview",
+        "url": "index.html",
+        "width": 1040,
+        "height": 900,
+        "minWidth": 720,
+        "minHeight": 640
+      }
+    ],
+    "security": {
+      "capabilities": [],
+      "csp": "default-src 'self'; connect-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; base-uri 'none'; form-action 'none'"
+    }
+  }
+}

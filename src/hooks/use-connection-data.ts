@@ -124,6 +124,7 @@ const normalizeConnection = (
     previous.curDownload === curDownload &&
     previous.rule === rule &&
     previous.rulePayload === rulePayload &&
+    previous.destinationDecision === connection.destinationDecision &&
     previous.start === start
   ) {
     return previous
@@ -138,6 +139,7 @@ const normalizeConnection = (
     chains,
     rule,
     rulePayload,
+    destinationDecision: connection.destinationDecision,
     curUpload,
     curDownload,
   }

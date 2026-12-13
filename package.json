@@ -1,6 +1,6 @@
 {
   "name": "clash-verge",
-  "version": "2.6.0",
+  "version": "0.1.0-rc.1",
   "license": "GPL-3.0-only",
   "scripts": {
     "prepare": "husky || true",
@@ -33,7 +33,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "knip:check": "knip",
-    "knip:report": "knip --no-exit-code"
+    "knip:report": "knip --no-exit-code",
+    "adaptive:preview": "vite --config scripts/adaptive-preview/vite.mts",
+    "adaptive:preview:build": "vite build --config scripts/adaptive-preview/vite.mts"
   },
   "dependencies": {
     "@dnd-kit/collision": "^0.5.0",

@@ -59,6 +59,7 @@ tray:
   ruleMode: Mode Aturan
   globalMode: Mode Global
   directMode: Mode Langsung
+  adaptiveMode: Mode Adaptif
   outboundModes: Mode Keluar
   rule: Aturan
   direct: Langsung
