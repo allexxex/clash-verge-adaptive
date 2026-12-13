@@ -44,6 +44,7 @@ export async function smokeDesktopRestart({ data, launch, proxyPort }) {
   const deliveries = []
   const independentTLS = await independentTLSFixture()
   let queries = 0
+  let fixtureConnects = 0
   // A local resolver keeps direct-path lookups inside this fixture.
   dns.on('message', (query, from) => {
     if (query.length < 12) return
@@ -55,6 +56,7 @@ export async function smokeDesktopRestart({ data, launch, proxyPort }) {
   proxy.on('connect', (request, socket, head) => {
     if (request.url === 'www.gstatic.com:443') return independentTLS.accept(socket, head)
     if (![host + ':8080', warmup + ':8080'].includes(request.url) || head.length) return socket.destroy()
+    fixtureConnects++
     sockets.add(socket)
     socket.once('close', () => sockets.delete(socket))
     socket.on('error', () => socket.destroy())
@@ -138,15 +140,30 @@ export async function smokeDesktopRestart({ data, launch, proxyPort }) {
       assert(runtime.includes(resolver), 'Local test resolver is missing')
       if (scope) assert.equal(current, scope, 'Scope changed after desktop restart')
       scope = current
-      // Only retry a separate readiness host. The actual target gets one request.
+      // A slow gateway observation deliberately returns the selected node with
+      // no cache write. Retry only the separate readiness host. Each exchange
+      // verifies the exact selected chain and one unique echoed payload.
       const deadline = Date.now() + 15000
+      let learned = false
+      let attempt = 0
       for (;;) {
+        const started = Date.now()
         const decision = await exchange(warmup)
+        if (attempt++ < 3 || decision !== 'fallback' || Date.now() >= deadline) {
+          console.log('Portable readiness', JSON.stringify({
+            attempt, decision, elapsedMs: Date.now() - started, queries, fixtureConnects,
+            trustedFixtureConfigured: runtime.includes('custom-certifactes'),
+            tls: independentTLS.stats,
+          }))
+        }
         if (decision === 'cache' || decision === 'disk-cache') break
-        assert.equal(decision, 'race')
+        if (decision === 'race') learned = true
+        else assert.equal(decision, 'fallback')
         assert(Date.now() < deadline, 'No stable network identity observed')
         await delay(250)
       }
+      if (expected === 'race') assert(learned, 'Warmup never learned a fresh preference')
+      // Require a single decision on the real test host even on a cold start.
       assert.equal(await exchange(host), expected)
       await api('/cache/destination/sync', 'POST')
       console.log('Portable desktop persisted selection and reported', expected)
