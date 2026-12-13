@@ -1,0 +1,118 @@
+name: Adaptive package acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Release run ID on main, or core for the standalone Windows TUN check
+        type: string
+        required: true
+      target:
+        description: Rust target to check, or all for release acceptance
+        type: string
+        required: true
+        default: all
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  windows-core:
+    if: inputs.run_id == 'core'
+    name: Windows core and isolated TUN from source
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26.15.0'
+          package-manager-cache: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: core/go.sum
+      - run: node scripts/adaptive-release.mjs prepare x86_64-pc-windows-msvc
+      - name: Check routing and Windows cleanup
+        env:
+          CVA_WINDOWS_TUN: '1'
+        run: node scripts/adaptive-smoke-core.mjs src-tauri/sidecar/verge-mihomo-adaptive-x86_64-pc-windows-msvc.exe
+
+  plan:
+    if: inputs.run_id != 'core'
+    runs-on: ubuntu-22.04
+    outputs:
+      rows: ${{ steps.targets.outputs.rows }}
+      commit: ${{ steps.provenance.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Select targets
+        id: targets
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          rows=$(jq -c --arg t "$TARGET" '[.[] | select($t == "all" or .target == $t)]' .github/adaptive-targets.json)
+          test "$rows" != '[]'
+          echo "rows=$rows" >> "$GITHUB_OUTPUT"
+      - name: Check release origin and revision
+        id: provenance
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > "$RUNNER_TEMP/build.json"
+          commit=$(jq -er --arg repo "$GITHUB_REPOSITORY" '
+            select(.head_repository.full_name == $repo and .head_branch == "main"
+              and .event == "workflow_dispatch" and .path == ".github/workflows/adaptive-release.yml")
+            | .head_sha' "$RUNNER_TEMP/build.json")
+          [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+  acceptance:
+    needs: plan
+    name: Exercise ${{ matrix.target }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.rows) }}
+    runs-on: ${{ matrix.testOS }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26.15.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ matrix.target }}
+          path: candidate
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - if: runner.os == 'Linux'
+        name: Prepare the isolated desktop and package readers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth dbus-x11 libwebkit2gtk-4.1-0 libayatana-appindicator3-1 rpm2cpio cpio
+          if [[ "${{ matrix.deb-arch }}" == armhf ]]; then sudo apt-get install -y qemu-user; fi
+      - name: Verify downloads, exercise the packaged core and launch both distributions
+        shell: bash
+        env:
+          ADAPTIVE_INSTALL_SMOKE: '1'
+          TARGET: ${{ matrix.target }}
+          SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          prefix=()
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            prefix=(xvfb-run -a dbus-run-session --)
+            export WEBKIT_DISABLE_DMABUF_RENDERER=1
+          fi
+          "${prefix[@]}" node scripts/adaptive-smoke-package.mjs "$TARGET" "$SOURCE_COMMIT"

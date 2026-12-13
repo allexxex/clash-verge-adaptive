@@ -1,0 +1,160 @@
+// Exercise only fresh, disposable GitHub-hosted machines. Never launch a daily installation.
+import assert from 'node:assert/strict'
+import { spawn, execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import fs from 'node:fs/promises'
+import http from 'node:http'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { binaryArchitecture, sha256, targetInfo, validateManifest } from './adaptive-release.mjs'
+import { smokeInstall } from './adaptive-smoke-install.mjs'
+
+const env = process.env
+assert(env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+  env.ADAPTIVE_INSTALL_SMOKE === '1', 'Package acceptance requires a clean hosted runner')
+const [target, commit] = process.argv.slice(2)
+const info = targetInfo(target)
+const windows = process.platform === 'win32'
+const mac = process.platform === 'darwin'
+const armv7 = info.arch === 'arm'
+assert.equal(info.os, windows ? 'windows' : process.platform)
+assert.equal(env.RUNNER_ARCH, info.arch === 'arm64' ? 'ARM64' : 'X64')
+assert.match(commit, /^[a-f0-9]{40}$/)
+const directory = path.resolve('candidate')
+const manifest = JSON.parse(await fs.readFile(path.join(directory, 'manifest.json')))
+validateManifest(manifest, target, JSON.parse(await fs.readFile('package.json')).version, commit)
+for (const row of manifest.artifacts) {
+  const file = path.join(directory, row.name)
+  assert.equal((await fs.stat(file)).size, row.size)
+  assert.equal(sha256(await fs.readFile(file)), row.sha256, row.name)
+  console.log(row.sha256, row.name)
+}
+
+const scratch = await fs.mkdtemp(path.join(windows ? os.tmpdir() : '/tmp', 'cva-'))
+const proxyPort = 17897
+const local = '127.0.0.1'
+const guiName = 'clash-verge-adaptive' + (windows ? '.exe' : '')
+const coreName = 'verge-mihomo-adaptive' + (windows ? '.exe' : '')
+const dataRoot = windows ? env.APPDATA : mac ? path.join(os.homedir(), 'Library/Application Support') :
+  env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share')
+const installedData = path.join(dataRoot, 'io.github.clash-verge-rev.adaptive.local')
+
+async function listening() {
+  const socket = net.connect(proxyPort, local)
+  try {
+    await once(socket, 'connect', { signal: AbortSignal.timeout(1200) })
+    return true
+  } catch (error) {
+    if (error.code === 'ECONNREFUSED') return false
+    throw error
+  } finally { socket.destroy() }
+}
+
+async function proxyOnce() {
+  const token = randomUUID()
+  let deliveries = 0
+  const origin = http.createServer((request, response) => {
+    deliveries++
+    response.end(request.url === '/' + token ? token : 'wrong path')
+  })
+  origin.listen(0, local)
+  await once(origin, 'listening')
+  try {
+    const host = local + ':' + origin.address().port
+    const body = await new Promise((resolve, reject) => {
+      const request = http.get({
+        hostname: local, port: proxyPort, path: 'http://' + host + '/' + token,
+        headers: { host, connection: 'close' }, agent: false, signal: AbortSignal.timeout(10000),
+      }, response => {
+        let data = ''
+        response.on('data', chunk => { data += chunk })
+        response.on('end', () => resolve(data))
+        response.on('error', reject)
+      })
+      request.on('error', reject)
+    })
+    assert.equal(body, token)
+    await delay(700)
+    assert.equal(deliveries, 1)
+  } finally {
+    origin.closeAllConnections()
+    origin.close()
+  }
+}
+
+async function launch(executable, data = installedData) {
+  assert.equal(await listening(), false, 'Mixed port was already occupied')
+  const runtime = path.join(data, 'clash-verge.yaml')
+  await assert.rejects(fs.stat(runtime), { code: 'ENOENT' })
+  const app = spawn(executable, [], {
+    cwd: path.dirname(executable), detached: !windows, stdio: ['ignore', 'inherit', 'inherit'],
+  })
+  await once(app, 'spawn')
+  const alive = () => assert(app.exitCode === null && app.signalCode === null,
+    'GUI exited early: ' + (app.exitCode ?? app.signalCode))
+  try {
+    const deadline = Date.now() + 90000
+    while (!(await listening())) {
+      alive()
+      assert(Date.now() < deadline, 'GUI did not start its bundled core')
+      await delay(400)
+    }
+    const text = await fs.readFile(runtime, 'utf8')
+    assert.match(text, /^mixed-port:\s*17897\s*$/m)
+    await proxyOnce()
+    alive()
+    console.log('GUI stayed running and delivered one loopback request via its own mixed port.', data)
+  } catch (error) {
+    const log = await fs.readFile(path.join(data, 'logs/latest.log'), 'utf8').catch(() => '')
+    console.error(log.split('\n').filter(line => /error|warn|fail/i.test(line) && !/secret|token|password/i.test(line))
+      .slice(-12).map(line => line.slice(0, 300)).join('\n'))
+    throw error
+  } finally {
+    // Stop only this test's process tree. Forced teardown does not test graceful shutdown.
+    if (windows) {
+      if (app.exitCode === null && app.signalCode === null) {
+        execFileSync('taskkill.exe', ['/PID', String(app.pid), '/T', '/F'], { windowsHide: true })
+      }
+    } else {
+      for (const signal of ['SIGTERM', 'SIGKILL']) {
+        try { process.kill(-app.pid, signal) } catch (error) { if (error.code !== 'ESRCH') throw error }
+        await delay(900)
+      }
+    }
+    for (let i = 0; i < 25 && await listening(); i++) await delay(200)
+    assert.equal(await listening(), false, 'Mixed port still occupied after test')
+  }
+}
+
+try {
+  const portable = manifest.artifacts.find(row => row.kind.startsWith('portable-'))
+  execFileSync('tar', ['-xf', path.join(directory, portable.name), '-C', scratch])
+  const paths = new Map()
+  for (const row of manifest.requiredFiles) {
+    const full = path.join(scratch, row.path)
+    const bytes = await fs.readFile(full)
+    assert.equal(sha256(bytes), row.sha256, row.path)
+    const name = path.basename(full)
+    if (name === guiName || name === coreName) assert.equal(binaryArchitecture(bytes), info.arch)
+    paths.set(name, full)
+  }
+  const core = paths.get(coreName)
+  const runCore = extra => execFileSync(process.execPath, ['scripts/adaptive-smoke-core.mjs', core],
+    { stdio: 'inherit', timeout: 150000, env: { ...env, ...extra } })
+  const useTun = windows && info.arch === 'amd64'
+  runCore(armv7 ? { CVA_CORE_RUNNER: 'qemu-arm' } : useTun ? { CVA_WINDOWS_TUN: '1' } : {})
+  if (!armv7) {
+    const portableRoot = path.dirname(paths.get('portable.flag'))
+    const launcher = info.os === 'linux' ? path.join(portableRoot, '..', 'start.sh') : paths.get(guiName)
+    await launch(launcher, path.join(portableRoot, 'data'))
+  }
+  const temp = path.join(scratch, 'installation')
+  await fs.mkdir(temp)
+  const installed = await smokeInstall({ manifest, directory, temp, launch })
+  console.log(JSON.stringify({ target, commit, portableLaunch: !armv7, installed }))
+} finally {
+  await fs.rm(scratch, { force: true, recursive: true, maxRetries: 5, retryDelay: 500 })
+}

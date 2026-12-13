@@ -140,7 +140,13 @@ test('Mach-O comparison rejects changed code, link data, load commands and malfo
 test('release automation creates only a draft for subsequent VM acceptance', async () => {
   const { readFile } = await import('node:fs/promises')
   const workflow = await readFile(new URL('../.github/workflows/adaptive-release.yml', import.meta.url), 'utf8')
-  assert.match(workflow, /if: inputs\.create_draft/)
+  assert.match(workflow, /if: inputs\.target == 'all' && inputs\.create_draft/)
+  const matrix = JSON.parse(await readFile(new URL('../.github/adaptive-targets.json', import.meta.url)))
+  assert.deepEqual(matrix.map(row => row.target).sort(), Object.keys(targets).sort())
+  for (const row of matrix) {
+    assert.ok(row.os && row.testOS && typeof row.native === 'boolean')
+    assert.equal(row.native, !['aarch64-pc-windows-msvc', 'armv7-unknown-linux-gnueabihf'].includes(row.target))
+  }
   assert.match(workflow, /gh release create[^\n]+--draft --prerelease/)
   assert.doesNotMatch(workflow, /--draft[= ]false|gh release edit/)
 })
