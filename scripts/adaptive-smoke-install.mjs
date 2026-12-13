@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
@@ -144,6 +144,7 @@ export async function smokeInstall({ manifest, directory, temp, launch }) {
     }
     return { target: manifest.target, checked: ['installer-dmg'], launched: true }
   }
+  const nativeLinux = !manifest.target.startsWith('armv7-')
   for (const kind of ['installer-deb', 'installer-rpm']) {
     const extracted = path.join(scratch, kind)
     await fs.mkdir(extracted)
@@ -157,7 +158,29 @@ export async function smokeInstall({ manifest, directory, temp, launch }) {
       await run('bsdtar', ['-xf', artifact(kind), '-C', extracted])
     }
     const files = await verifyInstalled(extracted, kind)
-    if (kind === 'installer-deb' && !manifest.target.startsWith('armv7-')) await launch(files.get(guiName))
+    if (kind !== 'installer-deb' || !nativeLinux) continue
+
+    const deb = artifact(kind)
+    const pkg = execFileSync('dpkg-deb', ['-f', deb, 'Package'], { encoding: 'utf8' }).trim()
+    requireValue(pkg === 'clash-verge-adaptive', 'Unexpected DEB package identity: ' + pkg)
+    const installed = new Map()
+    for (const [name, file] of files) {
+      const location = path.resolve('/', path.relative(extracted, file))
+      requireValue(location.startsWith('/usr/') && !await exists(location), 'Unexpected or occupied package path: ' + location)
+      installed.set(name, location)
+    }
+    requireValue(installed.get(guiName) === '/usr/bin/' + guiName, 'Unexpected application binary location')
+    await run('sudo', ['-n', 'apt-get', 'install', '-y', '--no-install-recommends', '--no-remove', deb])
+    try {
+      for (const [name, file] of files) {
+        const onDisk = await fs.readFile(installed.get(name))
+        requireValue(hash(onDisk) === hash(await fs.readFile(file)), 'DEB installation changed ' + name)
+      }
+      await launch(installed.get(guiName))
+    } finally {
+      await run('sudo', ['-n', 'dpkg', '--purge', pkg])
+      for (const file of installed.values()) requireValue(!await exists(file), 'DEB removal left ' + file)
+    }
   }
-  return { target: manifest.target, checked: ['installer-deb', 'installer-rpm'], launched: !manifest.target.startsWith('armv7-') }
+  return { target: manifest.target, checked: ['installer-deb', 'installer-rpm'], launched: nativeLinux, debPurged: nativeLinux }
 }
