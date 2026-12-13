@@ -132,7 +132,9 @@ async function launch(executable, data = installedData, probe) {
     // Stop only this test's process tree. Forced teardown does not test graceful shutdown.
     if (windows) {
       if (app.exitCode === null && app.signalCode === null) {
+        const exited = once(app, 'close', { signal: AbortSignal.timeout(15000) })
         execFileSync('taskkill.exe', ['/PID', String(app.pid), '/T', '/F'], { windowsHide: true })
+        await exited
       }
     } else {
       for (const signal of ['SIGTERM', 'SIGKILL']) {

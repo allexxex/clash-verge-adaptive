@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 function requireValue(value, message) {
   if (!value) throw new Error(message)
@@ -118,7 +119,15 @@ export async function smokeInstall({ manifest, directory, temp, launch }) {
       if (uninstaller) {
         await run(uninstaller, ['/S', '_?=' + install], { verbatim: true })
         if (files) {
-          for (const file of files.values()) requireValue(!(await exists(file)), 'Uninstall left application content: ' + file)
+          // The elevated NSIS process may still be cleaning up when its
+          // launcher returns. Verify absence without removing anything here.
+          const deadline = Date.now() + 15000
+          for (const file of files.values()) {
+            while (await exists(file)) {
+              requireValue(Date.now() < deadline, 'Uninstall left application content: ' + file)
+              await delay(250)
+            }
+          }
         }
       }
     }
