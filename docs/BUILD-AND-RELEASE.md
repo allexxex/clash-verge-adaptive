@@ -44,7 +44,7 @@ Packages are written to `dist-release/<target>/`. `manifest.json` records source
 
 The only enabled workflow is `adaptive-release.yml`. Inherited upstream workflows have a `.disabled` suffix, including their Telegram, WinGet, updater and asset-cleanup jobs.
 
-Run **Adaptive cross-platform release** with **create_draft** left false for verification. It runs frontend checks, existing adaptive core tests under the race detector, native adaptive Rust tests on Windows x64, both macOS architectures and Linux x64/ARM64, and all seven builds. Windows ARM64 and Linux ARMv7 are cross-compiled. Each target uploads its installers, portable archive and manifest.
+Run **Adaptive cross-platform release** with **create_draft** left false for verification. It runs frontend checks, existing adaptive core tests under the race detector, full backend and subscription library tests on Windows x64, both macOS architectures and Linux x64/ARM64, and all seven builds. Windows ARM64 and Linux ARMv7 are cross-compiled. Each target uploads its installers, portable archive and manifest.
 
 After all targets finish, an independent job downloads and verifies the full artifact set against the current source commit and version. Missing targets, missing package kinds, changed bytes and mixed source commits fail the gate.
 

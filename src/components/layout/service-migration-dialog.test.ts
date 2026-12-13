@@ -92,7 +92,7 @@ it.each([
 })
 
 it('continues through the existing sidecar flow exactly once', async () => {
-  vi.mocked(continueWithSidecar).mockResolvedValue(undefined)
+  vi.mocked(continueWithSidecar).mockResolvedValue(null)
   ServiceMigrationDialog().props.onOk()
   await vi.waitFor(() =>
     expect(store.setLoading).toHaveBeenLastCalledWith(false),

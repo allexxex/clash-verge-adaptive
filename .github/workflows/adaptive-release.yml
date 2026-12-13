@@ -124,11 +124,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Compile the included adaptive core and verify resources
         run: node scripts/adaptive-release.mjs prepare ${{ matrix.target }}
-      - name: Native backend adaptive tests
+      - name: Native backend and subscription tests
         if: matrix.native-tests
         run: |
           pnpm web:build
-          cargo test --locked -p clash-verge --lib --features split-desktop adaptive
+          cargo test --locked -p clash-verge --lib --features split-desktop
+          cargo test --locked -p clash-verge-subscription --lib
       - name: Build application and installers
         env:
           APPLE_SIGNING_IDENTITY: '-'
@@ -200,7 +201,7 @@ jobs:
           cat > release-notes.md <<EOF
           Experimental Clash Verge Adaptive build from commit $GITHUB_SHA.
 
-          The workflow completed frontend tests, adaptive core tests with Go's race detector, native adaptive backend tests on Windows x64, both macOS architectures and Linux x64/ARM64, and builds for all seven target architectures. Each portable archive and its included core/resources passed integrity checks.
+          The workflow completed frontend tests, adaptive core tests with Go's race detector, full backend and subscription library tests on Windows x64, both macOS architectures and Linux x64/ARM64, and builds for all seven target architectures. Each portable archive and its included core/resources passed integrity checks.
 
           Cross compilation and unit tests do not establish live TUN behavior on every platform or compatibility with your proxy provider. Inspect the workflow logs and test in an isolated environment before replacing a daily client. This release does not include Shadowrocket rule subscriptions.
 
