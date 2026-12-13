@@ -187,6 +187,16 @@ try {
     const portableRoot = path.dirname(paths.get('portable.flag'))
     const launcher = info.os === 'linux' ? path.join(portableRoot, '..', 'start.sh') : paths.get(guiName)
     await launch(launcher, path.join(portableRoot, 'data'))
+    if (windows) {
+      const override = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        String.raw`Test-Path -LiteralPath 'HKCU:\Software\Classes\clash-verge-adaptive'`], { encoding: 'utf8' })
+      assert.equal(override.trim(), 'False', 'Portable launch registered a URL handler')
+    }
+    if (info.os === 'linux') {
+      const handler = execFileSync('xdg-mime', ['query', 'default', 'x-scheme-handler/clash-verge-adaptive'],
+        { encoding: 'utf8' })
+      assert.equal(handler.trim(), '', 'Portable launch registered a desktop handler')
+    }
   }
   const temp = path.join(scratch, 'installation')
   await fs.mkdir(temp)

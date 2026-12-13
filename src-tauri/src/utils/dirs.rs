@@ -24,15 +24,20 @@ pub static PROFILE_YAML: &str = "profiles.yaml";
 /// Marks that the one-shot raise of too-short auto-update intervals has already run.
 pub static UPDATE_INTERVAL_MIGRATED: &str = ".update-interval-migrated";
 
-/// Resolve the profile root before singleton and owner checks as well as after setup.
-pub fn app_home_dir() -> Result<PathBuf> {
+/// Paths and desktop integration must agree on the mode for this process's lifetime.
+pub(crate) fn portable_data_dir() -> Option<&'static Path> {
     static PORTABLE_ROOT: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| {
         let exe = std::env::current_exe().ok()?;
         let root = portable_root(&exe, cfg!(target_os = "macos"))?;
         root.join("portable.flag").is_file().then(|| root.join("data"))
     });
-    if let Some(root) = PORTABLE_ROOT.as_ref() {
-        return Ok(root.clone());
+    PORTABLE_ROOT.as_deref()
+}
+
+/// Resolve the profile root before singleton and owner checks as well as after setup.
+pub fn app_home_dir() -> Result<PathBuf> {
+    if let Some(root) = portable_data_dir() {
+        return Ok(root.to_path_buf());
     }
     ::dirs::data_dir()
         .map(|root| root.join(APP_ID))

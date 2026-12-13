@@ -66,7 +66,7 @@ mod app_init {
     /// Setup deep link handling
     pub fn setup_deep_links(app: &tauri::App) {
         #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
-        {
+        if crate::utils::dirs::portable_data_dir().is_none() {
             logging!(debug, Type::Setup, "注册深层链接...");
             let _ = app.deep_link().register_all();
         }

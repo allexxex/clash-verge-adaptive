@@ -95,7 +95,10 @@ async fn resolve_setup() {
 }
 
 fn init_scheme() {
-    logging_error!(Type::Setup, init::init_scheme());
+    // A portable copy can move. Do not replace the installed client's URL handler.
+    if crate::utils::dirs::portable_data_dir().is_none() {
+        logging_error!(Type::Setup, init::init_scheme());
+    }
 }
 
 pub(crate) async fn resolve_scheme(param: &str) {
