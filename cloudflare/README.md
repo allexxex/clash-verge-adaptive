@@ -36,3 +36,7 @@ For local manual testing, place two temporary KEY=value lines in `.dev.vars` usi
 - Consumers do not learn locally. Reassess direct exceptions when changing networks. Shadowrocket background scheduling and physical iOS operation require on-device testing. This service has no multi-user isolation. Use a separate deployment and separate credentials for each independent publisher.
 
 The application, modified core, Go reference implementation, test fixtures and licenses are in the corresponding release source archive. No API credentials or runtime snapshots are required in source control.
+
+## TODO
+
+- [ ] Multi-user isolation on a shared site. Give each user independent read and write credentials, a separate rule namespace and version history, and permissions that prevent cross-user reads, writes and revocations. This release supports one publisher per deployment.
