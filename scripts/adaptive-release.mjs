@@ -65,6 +65,84 @@ export function binaryArchitecture(bytes) {
 async function checkArchitecture(file, arch) {
   requireValue(binaryArchitecture(await fs.readFile(file)) === arch, 'Wrong architecture: ' + path.basename(file))
 }
+function parseMachO(bytes) {
+  requireValue(bytes.length >= 32 && bytes.readUInt32LE(0) === 0xfeedfacf, 'Expected a 64-bit little-endian Mach-O')
+  const count = bytes.readUInt32LE(16)
+  const commandEnd = 32 + bytes.readUInt32LE(20)
+  requireValue(commandEnd <= bytes.length && count <= (commandEnd - 32) / 8, 'Invalid Mach-O command bounds')
+  const header = Buffer.from(bytes.subarray(0, 32))
+  header.fill(0, 16, 24)
+  const commands = []
+  let signature
+  let linkedit
+  let offset = 32
+  function uint64(position) {
+    const value = bytes.readBigUInt64LE(position)
+    requireValue(value <= BigInt(Number.MAX_SAFE_INTEGER), 'Mach-O value exceeds safe bounds')
+    return Number(value)
+  }
+  for (let index = 0; index < count; index++) {
+    requireValue(offset + 8 <= commandEnd, 'Truncated Mach-O load command')
+    const kind = bytes.readUInt32LE(offset)
+    const size = bytes.readUInt32LE(offset + 4)
+    requireValue(size >= 8 && size % 8 === 0 && offset + size <= commandEnd, 'Invalid Mach-O load command size')
+    const command = Buffer.from(bytes.subarray(offset, offset + size))
+    if (kind === 0x1d) {
+      requireValue(!signature && size === 16, 'Invalid Mach-O code signature command')
+      signature = { offset: bytes.readUInt32LE(offset + 8), size: bytes.readUInt32LE(offset + 12) }
+      requireValue(signature.size > 0 && signature.offset >= commandEnd && signature.offset + signature.size === bytes.length, 'Invalid Mach-O signature bounds')
+    } else {
+      if (kind === 0x19) {
+        requireValue(size >= 72, 'Truncated Mach-O segment')
+        const sectionCount = bytes.readUInt32LE(offset + 64)
+        requireValue(size === 72 + 80 * sectionCount, 'Invalid Mach-O section count')
+        const fileOffset = uint64(offset + 40)
+        const fileSize = uint64(offset + 48)
+        requireValue(fileOffset <= bytes.length && fileSize <= bytes.length - fileOffset, 'Invalid Mach-O segment bounds')
+        for (let section = offset + 72; section < offset + size; section += 80) {
+          const sectionSize = uint64(section + 40)
+          const sectionOffset = bytes.readUInt32LE(section + 48)
+          const type = bytes.readUInt32LE(section + 64) & 0xff
+          if (sectionSize && ![1, 12, 18].includes(type)) {
+            requireValue(sectionOffset >= commandEnd && sectionOffset >= fileOffset && sectionOffset <= fileOffset + fileSize && sectionSize <= fileOffset + fileSize - sectionOffset, 'Invalid Mach-O section bounds')
+          }
+        }
+        if (bytes.subarray(offset + 8, offset + 24).toString().replace(/\0+$/, '') === '__LINKEDIT') {
+          const virtualSize = uint64(offset + 32)
+          requireValue(!linkedit && sectionCount === 0 && fileOffset >= commandEnd && fileOffset + fileSize === bytes.length, 'Invalid Mach-O LINKEDIT bounds')
+          requireValue(bytes.readUInt32LE(offset + 56) === 1 && bytes.readUInt32LE(offset + 60) === 1, 'Expected read-only Mach-O LINKEDIT')
+          requireValue(virtualSize >= fileSize && virtualSize <= Math.ceil(fileSize / 16384) * 16384, 'Invalid Mach-O LINKEDIT virtual size')
+          linkedit = { offset: fileOffset, size: fileSize }
+          // codesign resizes this read-only segment to include its replacement signature.
+          command.fill(0, 32, 40)
+          command.fill(0, 48, 56)
+        }
+      }
+      commands.push(command)
+    }
+    offset += size
+  }
+  requireValue(offset === commandEnd && linkedit, 'Incomplete Mach-O load commands')
+  if (signature) requireValue(signature.offset >= linkedit.offset, 'Mach-O signature is outside LINKEDIT')
+  return { header, commands: Buffer.concat(commands), commandEnd, contentEnd: signature?.offset ?? bytes.length }
+}
+export function assertEquivalentMachO(compiled, bundled) {
+  const before = parseMachO(compiled)
+  const after = parseMachO(bundled)
+  requireValue(before.header.equals(after.header) && before.commands.equals(after.commands), 'Bundled Mach-O load commands differ from the compiled core')
+  // The Go linker aligns LINKEDIT to 16 bytes before signing. No payload moves are allowed.
+  requireValue(before.contentEnd === after.contentEnd, 'Bundled Mach-O payload length differs from the compiled core')
+  const payloadStart = Math.max(before.commandEnd, after.commandEnd)
+  const shorterHeader = before.commandEnd < after.commandEnd ? compiled : bundled
+  requireValue(shorterHeader.subarray(Math.min(before.commandEnd, after.commandEnd), payloadStart).every(byte => byte === 0), 'Code signature overwrites Mach-O content')
+  requireValue(compiled.subarray(payloadStart, before.contentEnd).equals(bundled.subarray(payloadStart, after.contentEnd)), 'Bundled Mach-O payload differs from the compiled core')
+}
+function goBuildId(file) {
+  const result = spawnSync('go', ['tool', 'buildid', file], { encoding: 'utf8' })
+  const id = result.stdout?.trim()
+  requireValue(result.status === 0 && typeof id === 'string' && /^[A-Za-z0-9_/-]{20,512}$/.test(id), 'Go core build ID unavailable')
+  return id
+}
 async function lockedResources() {
   const rows = JSON.parse(await fs.readFile(path.join(repository, 'scripts/adaptive-release-resources.json')))
   requireValue(rows.schema === 1 && Array.isArray(rows.files), 'Invalid resource lock')
@@ -187,7 +265,16 @@ async function makePackage(target) {
   await checkArchitecture(program, info.arch)
   await checkArchitecture(core, info.arch)
   const expectedCore = path.join(repository, 'src-tauri/sidecar', 'verge-mihomo-adaptive-' + target + (info.os === 'windows' ? '.exe' : ''))
-  requireValue(await digest(core) === await digest(expectedCore), 'Bundled core differs from the compiled core')
+  const coreSourceSha256 = await digest(expectedCore)
+  let coreBuildId
+  if (info.os === 'darwin') {
+    assertEquivalentMachO(await fs.readFile(expectedCore), await fs.readFile(core))
+    coreBuildId = goBuildId(expectedCore)
+    requireValue(goBuildId(core) === coreBuildId, 'Bundled Go core build ID differs from the compiled core')
+    run('codesign', ['--verify', '--strict', core])
+  } else {
+    requireValue(await digest(core) === coreSourceSha256, 'Bundled core differs from the compiled core')
+  }
   const resourceLock = await lockedResources()
   for (const row of resourceLock) requireValue(await digest(path.join(resources, row.name)) === row.sha256, 'Bundled resource mismatch: ' + row.name)
   const portableFlag = path.join(info.os === 'linux' ? path.dirname(program) : portableRoot, 'portable.flag')
@@ -227,7 +314,7 @@ async function makePackage(target) {
     await tar.create({ file: portableFile, cwd: staging, gzip: true, portable: true }, [stem])
   }
   artifacts.push({ name: portableName, kind: info.os === 'windows' ? 'portable-zip' : 'portable-tar.gz', sha256: await digest(portableFile), size: (await fs.stat(portableFile)).size })
-  const manifest = { schema: 1, target, version: releaseVersion, sourceCommit: commit, appArchitecture: info.arch, coreArchitecture: info.arch, coreSha256: await digest(core), artifacts, requiredFiles }
+  const manifest = { schema: 1, target, version: releaseVersion, sourceCommit: commit, appArchitecture: info.arch, coreArchitecture: info.arch, coreSourceSha256, coreBuildId, coreSha256: await digest(core), artifacts, requiredFiles }
   await fs.writeFile(path.join(output, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
   await verifyTarget(output, manifest, releaseVersion, commit)
   console.log('Packaged and verified ' + target + ' in ' + output)
@@ -238,6 +325,9 @@ export function validateManifest(manifest, expectedTarget, expectedVersion, expe
   requireValue(manifest.version === expectedVersion && manifest.sourceCommit === expectedCommit, 'Build identity mismatch')
   requireValue(manifest.appArchitecture === info.arch && manifest.coreArchitecture === info.arch, 'Architecture mismatch')
   requireValue(/^[a-f0-9]{64}$/.test(manifest.coreSha256), 'Invalid core digest')
+  requireValue(/^[a-f0-9]{64}$/.test(manifest.coreSourceSha256), 'Invalid compiled core digest')
+  if (info.os === 'darwin') requireValue(typeof manifest.coreBuildId === 'string' && /^[A-Za-z0-9_/-]{20,512}$/.test(manifest.coreBuildId), 'Missing Go core build ID')
+  else requireValue(manifest.coreSha256 === manifest.coreSourceSha256, 'Compiled core digest mismatch')
   const kinds = artifactKinds(info)
   requireValue(Array.isArray(manifest.artifacts) && manifest.artifacts.length === kinds.length, 'Incomplete artifact set')
   requireValue(new Set(manifest.artifacts.map(row => row.kind)).size === kinds.length, 'Duplicate artifact kind')

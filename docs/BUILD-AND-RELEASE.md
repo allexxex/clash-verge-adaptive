@@ -36,7 +36,7 @@ node scripts/adaptive-release.mjs package x86_64-pc-windows-msvc
 
 On Windows, run these commands in a Developer PowerShell with the required toolchain on PATH. The prepare command verifies the four locked GeoData files and compiles the source in `core/` with `with_gvisor`. It does not invoke the upstream prebuild script or download upstream service executables.
 
-Packages are written to `dist-release/<target>/`. `manifest.json` records source commit, version, architecture and artifact checksums. Packaging checks the actual executable headers and verifies that the bundled core matches the locally compiled core. The portable archive is reopened to verify its required files.
+Packages are written to `dist-release/<target>/`. `manifest.json` records source commit, version, architecture and artifact checksums. Packaging checks the actual executable headers and verifies that the bundled core matches the locally compiled core. On macOS, Tauri replaces the Go core's code signature: packaging checks the signature, equal Go build IDs, and equal Mach-O payload and load commands, allowing only signature metadata to change. The manifest records the compiled and bundled core digests separately. The portable archive is reopened to verify its required files.
 
 `scripts/adaptive-release-resources.json` fixes the resource URLs and SHA-256 values. Upstream's `latest` assets are mutable. A changed or missing resource causes the build to fail. A maintainer must review and update the lock, or preserve the exact locked files locally in `src-tauri/resources/`. The script never accepts a mismatched download. Resource sources, license texts and attribution accompany the package.
 
@@ -44,11 +44,13 @@ Packages are written to `dist-release/<target>/`. `manifest.json` records source
 
 The only enabled workflow is `adaptive-release.yml`. Inherited upstream workflows have a `.disabled` suffix, including their Telegram, WinGet, updater and asset-cleanup jobs.
 
-Run **Adaptive cross-platform release** with **publish** left false for verification. It runs frontend checks, existing adaptive core tests under the race detector, native adaptive Rust tests on Windows x64, both macOS architectures and Linux x64/ARM64, and all seven builds. Windows ARM64 and Linux ARMv7 are cross-compiled. Each target uploads its installers, portable archive and manifest.
+Run **Adaptive cross-platform release** with **create_draft** left false for verification. It runs frontend checks, existing adaptive core tests under the race detector, native adaptive Rust tests on Windows x64, both macOS architectures and Linux x64/ARM64, and all seven builds. Windows ARM64 and Linux ARMv7 are cross-compiled. Each target uploads its installers, portable archive and manifest.
 
 After all targets finish, an independent job downloads and verifies the full artifact set against the current source commit and version. Missing targets, missing package kinds, changed bytes and mixed source commits fail the gate.
 
-Run with **publish** true only when ready to distribute this experimental build. The same gates run again. Only the final job receives `contents: write`. It creates a draft prerelease in the current repository, uploads all verified packages and `SHA256SUMS.txt`, and publishes the prerelease. It refuses to replace an existing release version. The tag is `v<package.json version>`. It neither creates an upstream pull request nor publishes to upstream channels.
+Run with **create_draft** true to prepare the release assets. The same gates run again. Only the final job receives `contents: write`. It creates a draft prerelease in the current repository and uploads all verified packages and `SHA256SUMS.txt`. It never makes the release public and refuses to replace an existing release version. The tag is `v<package.json version>`. It neither creates an upstream pull request nor publishes to upstream channels.
+
+Before publishing the draft manually, test its exact Windows installer in an isolated VM, including installation, normal proxy mode, TUN, and coexistence with the original client. Record the tested asset's SHA-256 and review the complete successful build matrix. Publish those same verified draft assets; rebuilding creates a new candidate that needs validation again.
 
 A green workflow establishes the specific tests and builds above. It does not establish live TUN behavior on every target, compatibility with every proxy subscription, or better Internet performance.
 

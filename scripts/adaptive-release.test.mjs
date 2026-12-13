@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { binaryArchitecture, sha256, targetInfo, targets, validateManifest } from './adaptive-release.mjs'
+import { assertEquivalentMachO, binaryArchitecture, sha256, targetInfo, targets, validateManifest } from './adaptive-release.mjs'
 
 function sample() {
   return {
     schema: 1, target: 'aarch64-pc-windows-msvc', version: '2.6.0-adaptive.1', sourceCommit: 'a'.repeat(40),
-    appArchitecture: 'arm64', coreArchitecture: 'arm64', coreSha256: 'b'.repeat(64),
+    appArchitecture: 'arm64', coreArchitecture: 'arm64', coreSha256: 'b'.repeat(64), coreSourceSha256: 'b'.repeat(64),
     artifacts: [
       { name: 'Clash-Verge-Adaptive_2.6.0-adaptive.1_windows-arm64-setup.exe', kind: 'installer-exe', sha256: 'b'.repeat(64), size: 100 },
       { name: 'Clash-Verge-Adaptive_2.6.0-adaptive.1_windows-arm64-portable.zip', kind: 'portable-zip', sha256: 'c'.repeat(64), size: 200 },
@@ -32,6 +32,7 @@ test('publication rejects missing, duplicated, mixed-revision and wrongly target
     m => { m.requiredFiles.pop() },
     m => { m.requiredFiles[0] = m.requiredFiles[1] },
     m => { m.requiredFiles[1].sha256 = 'e'.repeat(64) },
+    m => { m.coreSourceSha256 = 'e'.repeat(64) },
   ]) {
     const value = sample()
     mutate(value)
@@ -69,6 +70,81 @@ test('the release target list is closed and checksums cover the full bytes', () 
   assert.notEqual(sha256(Buffer.from('payload')), sha256(Buffer.from('payload\0')))
 })
 
+function machoFixture(signatureSize = 0) {
+  const bytes = Buffer.alloc(768 + signatureSize)
+  bytes.writeUInt32LE(0xfeedfacf, 0)
+  bytes.writeUInt32LE(0x0100000c, 4)
+  bytes.writeUInt32LE(2, 12)
+  bytes.writeUInt32LE(signatureSize ? 3 : 2, 16)
+  bytes.writeUInt32LE(signatureSize ? 240 : 224, 20)
+  function segment(offset, name, fileOffset, fileSize, sections) {
+    bytes.writeUInt32LE(0x19, offset)
+    bytes.writeUInt32LE(72 + 80 * sections, offset + 4)
+    bytes.write(name, offset + 8)
+    bytes.writeBigUInt64LE(BigInt(fileOffset), offset + 24)
+    bytes.writeBigUInt64LE(BigInt(fileSize), offset + 32)
+    bytes.writeBigUInt64LE(BigInt(fileOffset), offset + 40)
+    bytes.writeBigUInt64LE(BigInt(fileSize), offset + 48)
+    bytes.writeUInt32LE(name === '__LINKEDIT' ? 1 : 5, offset + 56)
+    bytes.writeUInt32LE(name === '__LINKEDIT' ? 1 : 5, offset + 60)
+    bytes.writeUInt32LE(sections, offset + 64)
+  }
+  segment(32, '__TEXT', 0, 512, 1)
+  bytes.write('__text', 104)
+  bytes.write('__TEXT', 120)
+  bytes.writeBigUInt64LE(320n, 136)
+  bytes.writeBigUInt64LE(128n, 144)
+  bytes.writeUInt32LE(320, 152)
+  segment(184, '__LINKEDIT', 512, 256 + signatureSize, 0)
+  bytes.fill(0x42, 320, 448)
+  bytes.fill(0x63, 512, 768)
+  if (signatureSize) {
+    bytes.writeUInt32LE(0x1d, 256)
+    bytes.writeUInt32LE(16, 260)
+    bytes.writeUInt32LE(768, 264)
+    bytes.writeUInt32LE(signatureSize, 268)
+    bytes.fill(0xa7, 768)
+  }
+  return bytes
+}
+
+test('Mach-O comparison permits adding or replacing only the signature', () => {
+  assertEquivalentMachO(machoFixture(), machoFixture(64))
+  assertEquivalentMachO(machoFixture(32), machoFixture(64))
+  const signed = machoFixture(64)
+  signed.fill(0xd2, 768)
+  assertEquivalentMachO(machoFixture(32), signed)
+})
+
+test('Mach-O comparison rejects changed code, link data, load commands and malformed bounds', () => {
+  for (const mutate of [
+    b => { b[330] ^= 1 },
+    b => { b[550] ^= 1 },
+    b => { b.writeUInt32LE(7, 32 + 56) },
+    b => { b.writeUInt32LE(2000, 152) },
+    b => { b.writeBigUInt64LE(0xffffffffffffffffn, 144) },
+    b => { b.writeUInt32LE(760, 264) },
+    b => { b.writeUInt32LE(999, 16) },
+    b => { b.writeUInt32LE(0, 36) },
+  ]) {
+    const bundled = machoFixture(64)
+    mutate(bundled)
+    assert.throws(() => assertEquivalentMachO(machoFixture(32), bundled))
+  }
+  const compiled = machoFixture()
+  compiled[260] = 1
+  assert.throws(() => assertEquivalentMachO(compiled, machoFixture(64)), /overwrites/)
+  assert.throws(() => assertEquivalentMachO(machoFixture(), machoFixture(64).subarray(0, 800)))
+})
+
+test('release automation creates only a draft for subsequent VM acceptance', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const workflow = await readFile(new URL('../.github/workflows/adaptive-release.yml', import.meta.url), 'utf8')
+  assert.match(workflow, /if: inputs\.create_draft/)
+  assert.match(workflow, /gh release create[^\n]+--draft --prerelease/)
+  assert.doesNotMatch(workflow, /--draft[= ]false|gh release edit/)
+})
+
 
 for (const archiveType of ['zip', 'tar.gz']) {
   test('verification reopens ' + archiveType + ' and rejects content tampering', async () => {
@@ -91,6 +167,7 @@ for (const archiveType of ['zip', 'tar.gz']) {
         row.sha256 = sha256(bytes)
       }
       manifest.coreSha256 = sha256(pe)
+      manifest.coreSourceSha256 = sha256(pe)
       if (archiveType === 'tar.gz') {
         manifest.target = 'aarch64-apple-darwin'
         const root = 'Clash-Verge-Adaptive_2.6.0-adaptive.1_macos-arm64'
@@ -108,6 +185,8 @@ for (const archiveType of ['zip', 'tar.gz']) {
           payloads.set(row.path, bytes)
         }
         manifest.coreSha256 = sha256(mac)
+        manifest.coreSourceSha256 = sha256(mac)
+        manifest.coreBuildId = 'synthetic-go-build-id-for-archive-test'
         manifest.artifacts = [
           { name: root + '.dmg', kind: 'installer-dmg' },
           { name: root + '-portable.tar.gz', kind: 'portable-tar.gz' },

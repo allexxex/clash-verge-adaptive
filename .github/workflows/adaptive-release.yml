@@ -3,8 +3,8 @@ name: Adaptive cross-platform release
 on:
   workflow_dispatch:
     inputs:
-      publish:
-        description: Publish a prerelease only after every build and verification succeeds
+      create_draft:
+        description: Create a draft prerelease after verification; never publish automatically
         required: true
         default: false
         type: boolean
@@ -166,9 +166,9 @@ jobs:
           path: dist-release/SHA256SUMS.txt
           if-no-files-found: error
 
-  publish:
-    name: Publish verified prerelease
-    if: inputs.publish
+  draft:
+    name: Prepare verified draft prerelease
+    if: inputs.create_draft
     needs: [checks, build, verify]
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -186,7 +186,7 @@ jobs:
         with:
           path: dist-release
       - run: node scripts/adaptive-release.mjs verify dist-release
-      - name: Publish to this repository only
+      - name: Create a draft in this repository only
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -213,4 +213,4 @@ jobs:
           gh release create "$tag" --target "$GITHUB_SHA" --title "Clash Verge Adaptive $version" --notes-file release-notes.md --draft --prerelease
           find dist-release -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.tar.gz' \) -print0 | xargs -0 gh release upload "$tag"
           gh release upload "$tag" dist-release/SHA256SUMS.txt
-          gh release edit "$tag" --draft=false --prerelease
+          echo "Draft created. Verify the exact Windows installer in a VM and review the full matrix before manually publishing."
