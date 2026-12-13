@@ -13,11 +13,11 @@ async function exists(file) {
     throw error
   }
 }
-function run(command, args, { cwd, input, output, verbatim = false } = {}) {
+function run(command, args, { verbatim = false } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
-      cwd, windowsHide: true, windowsVerbatimArguments: verbatim,
-      stdio: [input ?? 'ignore', output ?? 'inherit', 'inherit'],
+      windowsHide: true, windowsVerbatimArguments: verbatim,
+      stdio: ['ignore', 'inherit', 'inherit'],
     })
     const timer = setTimeout(() => { child.kill(); reject(new Error(command + ' timed out')) }, 180000)
     child.once('error', error => { clearTimeout(timer); reject(error) })
@@ -150,11 +150,11 @@ export async function smokeInstall({ manifest, directory, temp, launch }) {
     if (kind === 'installer-deb') {
       await run('dpkg-deb', ['--extract', artifact(kind), extracted])
     } else {
-      const archive = path.join(scratch, 'payload.cpio')
-      const output = await fs.open(archive, 'w')
-      try { await run('rpm2cpio', [artifact(kind)], { output: output.fd }) } finally { await output.close() }
-      const input = await fs.open(archive, 'r')
-      try { await run('cpio', ['-idm', '--no-absolute-filenames'], { cwd: extracted, input: input.fd }) } finally { await input.close() }
+      // Verify the RPM header and payload with the package manager, then
+      // extract directly with libarchive without installing as root.
+      await run('rpm', ['-K', artifact(kind)])
+      await run('rpm', ['-qp', '--queryformat', '%{NAME} %{VERSION} %{ARCH}\n', artifact(kind)])
+      await run('bsdtar', ['-xf', artifact(kind), '-C', extracted])
     }
     const files = await verifyInstalled(extracted, kind)
     if (kind === 'installer-deb' && !manifest.target.startsWith('armv7-')) await launch(files.get(guiName))
