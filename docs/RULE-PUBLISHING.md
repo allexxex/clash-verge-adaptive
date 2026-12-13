@@ -1,0 +1,37 @@
+# Adaptive routing rule publishing
+
+This opt-in bridge mirrors committed Adaptive TCP MATCH decisions into a private rule origin. The client keeps its nodes, credentials and choice of exit. A consuming client applies a remote snapshot. Only the learning core measures paths.
+
+## Runtime contract
+
+1. Place `enable-rule-publisher.flag` beside the portable core and start the desktop in Adaptive mode with persistent learning enabled. The core creates `rule-publisher/admin.url` for the current process. The local console and test origin listen on loopback ports 18769 and 18770. The page requires a session capability. Admin calls also require the expected Host, an acceptable Origin and an X-Bridge header. Keep the shortcut and browser profile private. Use trusted single-user machines.
+2. Approve the current scope. RC.3 combines the selected profile, node definition and active network. No publishing identity is exposed without persistent destination history. Older verified decisions become exportable on the next successful cache hit. Previous opaque cache keys cannot be reversed into a domain inventory. No log reader or periodic destination crawler is involved.
+3. A feed observation must still match a committed in-memory preference. Ordinary retries, unsuccessful comparisons and unverified legacy DIRECT rows do not create rules. The existing forwarding gate still handles proxy failure. The bridge reports transport preferences and does not verify application semantics after TCP establishment. Exact manual rules precede adaptive decisions for eligible traffic. Existing non-MATCH rules take precedence. Withdrawn learned rules use the selected proxy until restored. Edits take effect on future dials after successful storage.
+4. Enabling scheduled publishing starts a separate, configurable timer (default 5 minutes, range 1–10080). Learning retest remains disabled by default, with optional per-target retests on the next connection. The merge fragment specifies a consumer interval (default 60 minutes, range 1–43200), in seconds on the wire. Updating the example requires merging the new value again. Phone updates are controlled by the phone.
+5. Only the bound scope can produce a new normal publication. An explicit revocation stops the timer and sends an empty exception set retaining fixed protections. A pending revocation is retried even after restart and does not depend on the old network being present. A scope change pauses sharing. Consumers retain the last snapshot until updated. No automatic inference that a phone is on the same network is possible with a static URL. Disable these exceptions outside trusted equivalent networks.
+
+## Delivery
+
+Run `rule-site -init https://rules.example.org` once in a private service directory and `rule-site` to serve the saved configuration. Route HTTPS traffic to 127.0.0.1:18687. Preserve Authorization, ETag and X-Read-Hash. Disable path logging, analytics and intermediate caching. Protect the plaintext configuration. Use a single writer per deployment. Non-Windows state is private to the owner by permissions and is unencrypted. Windows state requires the same DPAPI identity.
+
+The publisher reads `GET /v1/rules` and conditionally writes `PUT /v1/rules` using a distinct write token. A canonical snapshot contains a salted scope identifier, version, sorted exact host/port/path decisions, count and SHA-256 integrity digest. This digest detects incomplete data. Authentication relies on TLS and the write credential. Reordered, conflicting and invalid snapshots fail closed. A complete render plus durable replacement precedes the in-memory swap. Replays are idempotent. A lost acknowledgement is reconciled against the next GET. On failure the client reports an error and scheduled operation retries at the configured interval. Manual mode permits explicit retry.
+
+The private URLs `/s/<readToken>/direct.yaml` and `/s/<readToken>/proxy.yaml` serve [Mihomo classical rule providers](https://wiki.metacubex.one/config/rule-providers/). Merge the downloaded example, replace the placeholder with an existing manually selected exit and keep explicit user rules first. Use the proxy provider before the direct provider, followed by a single final MATCH to that exit. Provider pulls are independent and can briefly reflect different versions. Refresh both after a withdrawal. TCP, exact name and port use [logical rules](https://wiki.metacubex.one/config/rules/). A loopback origin always downloads through DIRECT.
+
+`/s/<readToken>/shadow.conf` is a remote Shadowrocket routing configuration using the current selection for PROXY. It includes update-url, fixed suffix guards, compound TCP rules and FINAL,PROXY. Back up local edits before choosing a new remote configuration. The [community manual](https://github.com/LOWERTOP/Shadowrocket) describes the syntax and remote refresh workflow. No iPhone import or background update was measured. Other clients require equivalent semantics and independent validation.
+
+The server receives routing domains and cannot hide them from its operator. URLs convey read access. Avoid logging these paths on both client and server. Neither a node list, original subscription URL, traffic trace nor account information belongs in a snapshot. The export library retains at most 20,000 destinations across up to 512 scopes with an 8 MiB serialized state limit. No TTL eviction is applied. Coalesced local observations may be lost on abrupt termination. A new admin edit is staged before it changes active routing. The standalone legacy rule manager uses separate storage.
+
+## Reproduction
+
+Use the pinned Go toolchain and Node 26. Run from the checkout root. Set CVA_PUBLISH_INTERVAL_TEST=1 for the two real timer waits. The final optional argument to the origin fixture is a stock Mihomo executable. Fixtures use isolated temporary directories and loopback endpoints with TUN disabled.
+
+```sh
+go -C core test -race ./component/subbridge
+go -C core build -trimpath -tags with_gvisor -o ../adaptive-core .
+go -C core build -trimpath -o ../rule-site ./cmd/rule-site
+node scripts/adaptive-smoke-publisher.mjs ./adaptive-core
+node scripts/adaptive-smoke-origin.mjs ./adaptive-core ./rule-site ./stock-mihomo
+```
+
+CVA_RULE_DIR (absolute private directory), CVA_RULE_PORT and CVA_SITE_PORT are local fixture overrides. A marker-free core without those overrides starts no publishing service.

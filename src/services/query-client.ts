@@ -53,6 +53,9 @@ export const revalidateQuery = (queryKey: QueryKey) => swrMutate(queryKey)
 export const revalidateQueries = (queryKeys: readonly QueryKey[]) =>
   Promise.all(queryKeys.map(revalidateQuery))
 
+export const revalidateQueryNames = (names: readonly string[]) =>
+  swrMutate((key) => Array.isArray(key) && names.includes(String(key[0])))
+
 export const removeCacheData = (queryKey: QueryKey) =>
   setCacheData(queryKey, undefined)
 

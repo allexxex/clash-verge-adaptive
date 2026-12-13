@@ -67,6 +67,14 @@ export const commands = {
     __TAURI_INVOKE<[string, string, boolean, boolean, string] | null>(
       'get_adaptive_preferences',
     ),
+  getAdaptiveLearningPreferences: () =>
+    __TAURI_INVOKE<[string, string, boolean, boolean, string, number] | null>(
+      'get_adaptive_learning_preferences',
+    ),
+  getAdaptiveProfilePreferences: (profile: string) =>
+    __TAURI_INVOKE<
+      [string, string, boolean, boolean, string, number, boolean] | null
+    >('get_adaptive_profile_preferences', { profile }),
   changeClashCore: (clashCore: string) =>
     __TAURI_INVOKE<CommandFailure_Serialize | null>('change_clash_core', {
       clashCore,

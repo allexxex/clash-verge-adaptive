@@ -97,6 +97,7 @@ export interface TranslationResources {
           enable: string
           export: string
           exportOnly: string
+          forwardingFailureDetails: string
           issues: {
             chained: string
             incompatibleCore: string
@@ -121,12 +122,25 @@ export interface TranslationResources {
           persist: string
           persistDetails: string
           persistDraft: string
+          persistSavedOff: string
           pin: string
           probeDetails: string
           probeOptIn: string
-          saveNetwork: string
+          proxyFailureDetails: string
+          replayDetails: string
+          retest: string
+          retestExample: string
+          retestInvalid: string
+          retestMinutes: string
+          retestPermanent: string
+          retestPermanentDetails: string
+          retestTimed: string
+          retestTimedDetails: string
+          saveSettings: string
           search: string
           selectToEnable: string
+          settingsDraft: string
+          settingsLoading: string
           snapshot: string
           switch: string
           title: string

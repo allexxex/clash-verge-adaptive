@@ -18,7 +18,7 @@ func TestDestinationHistoryRestart(t *testing.T) {
 	phase := os.Getenv(phaseEnv)
 	if phase == "" {
 		root := t.TempDir()
-		for _, childPhase := range []string{"learn", "restart"} {
+		for _, childPhase := range []string{"learn", "restart", "due", "after-retest"} {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestDestinationHistoryRestart$")
 			cmd.Env = append(os.Environ(), phaseEnv+"="+childPhase, cacheEnv+"="+root)
@@ -48,6 +48,11 @@ func TestDestinationHistoryRestart(t *testing.T) {
 	}
 	f := destinationTestGroup(t, a, b, true)
 	f.destination.disk = newDestinationHistory(f.Name(), "home", f.destination.proxies)
+	if phase == "learn" {
+		f.destination.now = func() time.Time { return time.Now().AddDate(-5, 0, 0) }
+	} else if phase == "due" || phase == "after-retest" {
+		f.destination.retest.Store(int64(10 * time.Minute))
+	}
 	metadata := &C.Metadata{Host: "example.test", DstPort: 443}
 	conn, decision := f.DialDestinationWithDecision(context.Background(), metadata)
 	if conn == nil {
@@ -65,6 +70,19 @@ func TestDestinationHistoryRestart(t *testing.T) {
 		}
 		return
 	}
+	if phase == "due" {
+		if decision != "race" {
+			t.Fatal("overdue preference was not retested", decision)
+		}
+		if err := SyncDestinationHistory(2 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		_, checked := cache.DestinationChoice(f.destination.disk.key(key), time.Now())
+		if time.Since(checked) > time.Minute {
+			t.Fatal("same-winner retest did not advance timestamp")
+		}
+		return
+	}
 	if decision != "disk-cache" {
 		t.Fatalf("restart decision = %q, expected a restored choice", decision)
 	}
@@ -72,18 +90,17 @@ func TestDestinationHistoryRestart(t *testing.T) {
 		t.Fatalf("restarted selector dialed A %d times and B %d times", a.calls.Load(), b.calls.Load())
 	}
 	now := time.Now()
-	choice, expires := cache.DestinationChoice(f.destination.disk.key(key), now)
-	if choice != 2 || !expires.After(now.Add(10*time.Minute)) || expires.After(now.Add(24*time.Hour)) {
-		t.Fatalf("restart record choice = %d, remaining lifetime = %s", choice, expires.Sub(now))
+	choice, checked := cache.DestinationChoice(f.destination.disk.key(key), now)
+	if choice != 2 || phase == "restart" && !checked.Before(now.AddDate(-4, 0, 0)) {
+		t.Fatalf("restart record choice = %d, checked = %v", choice, checked)
 	}
 	f.destination.preferred.Delete(key)
-	if choice, _ := f.destination.preference(key); choice != "" {
-		t.Fatalf("an expired memory choice reloaded the old restart record: %q", choice)
+	if got, restored := f.destination.preference(key); got.choice != "b" || !restored {
+		t.Fatalf("RAM eviction lost disk preference: %+v", got)
 	}
-
 	office := destinationTestGroup(t, a, b, true)
 	office.destination.disk = newDestinationHistory(office.Name(), "office", office.destination.proxies)
-	if choice, _ := office.destination.preference(key); choice != "" {
-		t.Fatalf("a different network reused candidate %q", choice)
+	if choice, _ := office.destination.preference(key); choice.choice != "" {
+		t.Fatalf("a different network reused candidate %+v", choice)
 	}
 }

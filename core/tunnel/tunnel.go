@@ -57,7 +57,7 @@ var (
 	udpInOnce sync.Once
 
 	// Outbound Rule
-	mode = Rule
+	mode = atomic.NewInt32Enum(Rule)
 
 	// default timeout for UDP session
 	udpTimeout = 60 * time.Second
@@ -230,6 +230,35 @@ func RuleProviders() map[string]P.RuleProvider {
 	return ruleProviders
 }
 
+// AdaptiveRuleScope returns no identity outside the active adaptive group.
+func AdaptiveRuleScope() string {
+	if Mode() != Rule {
+		return ""
+	}
+	configMux.RLock()
+	p := proxies["VERGE-ADAPTIVE"]
+	configMux.RUnlock()
+	if p != nil {
+		if f, ok := p.Adapter().(interface{ RuleScope() string }); ok {
+			return f.RuleScope()
+		}
+	}
+	return ""
+}
+
+// SetDestinationRetestMinutes updates just the active desktop group while
+// excluding concurrent replacement of the proxy map.
+func SetDestinationRetestMinutes(name string, minutes int) bool {
+	configMux.Lock()
+	defer configMux.Unlock()
+	p := proxies[name]
+	if p == nil {
+		return false
+	}
+	updater, ok := p.Adapter().(interface{ SetDestinationRetestMinutes(int) bool })
+	return ok && updater.SetDestinationRetestMinutes(minutes)
+}
+
 // UpdateProxies handle update proxies
 func UpdateProxies(newProxies map[string]C.Proxy, newProviders map[string]P.ProxyProvider) (oldProxies map[string]C.Proxy, oldProviders map[string]P.ProxyProvider) {
 	configMux.Lock()
@@ -256,12 +285,12 @@ func UpdateSniffer(dispatcher *sniffer.Dispatcher) {
 
 // Mode return current mode
 func Mode() TunnelMode {
-	return mode
+	return mode.Load()
 }
 
 // SetMode change the mode of tunnel
 func SetMode(m TunnelMode) {
-	mode = m
+	mode.Store(m)
 }
 
 func FindProcessMode() process.FindProcessMode {
@@ -405,7 +434,7 @@ func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err erro
 		helper.FindProcess = nil
 	}
 
-	switch mode {
+	switch Mode() {
 	case Direct:
 		proxy = proxies["DIRECT"]
 	case Global:
@@ -582,9 +611,22 @@ func handleTCPConn(connCtx C.ConnContext) {
 	defer cancel()
 	tryDestination := metadata.Type != C.INNER && metadata.SpecialRules == "" && metadata.RematchName == "" && rule != nil && rule.RuleType() == C.MATCH
 	var decision string
+	var fixedError error
 	remoteConn, err := retry(ctx, func(ctx context.Context) (remoteConn C.Conn, err error) {
+		if fixedError != nil {
+			return nil, fixedError
+		}
 		if tryDestination {
 			tryDestination = false
+			if fixed, ok := proxy.Adapter().(interface {
+				DialRuleOverride(context.Context, *C.Metadata) (C.Conn, bool, error)
+			}); ok {
+				if c, handled, e := fixed.DialRuleOverride(ctx, dialMetadata); handled {
+					decision = "manual"
+					fixedError = e
+					return c, e
+				}
+			}
 			if fallback, ok := proxy.Adapter().(interface {
 				DialDestinationWithDecision(context.Context, *C.Metadata) (C.Conn, string)
 			}); ok {
@@ -662,9 +704,9 @@ func logMetadata(metadata *C.Metadata, rule C.Rule, remoteConn C.Connection) {
 		} else {
 			log.Infoln("[%s] %s --> %s match %s using %s", strings.ToUpper(metadata.NetWork.String()), metadata.SourceDetail(), metadata.RemoteAddress(), rule.RuleType().String(), remoteConn.Chains().String())
 		}
-	case mode == Global:
+	case Mode() == Global:
 		log.Infoln("[%s] %s --> %s using GLOBAL", strings.ToUpper(metadata.NetWork.String()), metadata.SourceDetail(), metadata.RemoteAddress())
-	case mode == Direct:
+	case Mode() == Direct:
 		log.Infoln("[%s] %s --> %s using DIRECT", strings.ToUpper(metadata.NetWork.String()), metadata.SourceDetail(), metadata.RemoteAddress())
 	default:
 		log.Infoln("[%s] %s --> %s doesn't match any rule using %s", strings.ToUpper(metadata.NetWork.String()), metadata.SourceDetail(), metadata.RemoteAddress(), remoteConn.Chains().String())

@@ -119,11 +119,15 @@ export async function takeAdaptiveRequest() {
   return commands.takeAdaptiveRequest()
 }
 
-export async function getAdaptiveSelection() {
-  const value = await commands.getAdaptivePreferences()
+export async function getAdaptiveSelection(profile: string) {
+  const value = await commands.getAdaptiveProfilePreferences(profile)
   if (!value) return null
-  const [profile, node, pin, persist, network] = value
-  return { profile, node, pin, persist, network }
+  const [savedProfile, node, pin, persist, network, retestMinutes, probe] =
+    value
+  if (savedProfile !== profile) {
+    throw new Error('Adaptive preferences belong to a different profile')
+  }
+  return { profile, node, pin, persist, network, retestMinutes, probe }
 }
 
 export async function getRuntimeConfig() {
@@ -168,12 +172,21 @@ export async function enableAdaptiveMode(
   node: string,
   probe: boolean,
   pin: boolean,
-  persist = false,
+  persist = true,
   network = '',
+  retestMinutes = 0,
 ) {
   return commands.patchClashConfig({
     mode: 'adaptive',
-    'verge-adaptive': { profile, node, probe, pin, persist, network },
+    'verge-adaptive': {
+      profile,
+      node,
+      probe,
+      pin,
+      persist,
+      network,
+      retest_minutes: retestMinutes,
+    },
   })
 }
 

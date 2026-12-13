@@ -160,7 +160,7 @@ impl CoreManager {
 
         let runtime_path = dirs::app_home_dir()?.join(RUNTIME_CONFIG);
         let mut clash_config = Config::clash().await.latest_arc().0.clone();
-        clash_config.remove(crate::enhance::adaptive::KEY);
+        crate::enhance::adaptive::remove_internal_settings(&mut clash_config);
         if clash_config.get("mode").and_then(serde_yaml_ng::Value::as_str) == Some("adaptive") {
             clash_config.insert("mode".into(), "rule".into());
             clash_config.insert(

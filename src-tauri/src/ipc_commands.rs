@@ -37,6 +37,8 @@ macro_rules! desktop_commands {
             cmd::take_adaptive_request,
             cmd::get_adaptive_selection,
             cmd::get_adaptive_preferences,
+            cmd::get_adaptive_learning_preferences,
+            cmd::get_adaptive_profile_preferences,
             cmd::change_clash_core,
             cmd::get_runtime_config,
             cmd::get_proxy_view,

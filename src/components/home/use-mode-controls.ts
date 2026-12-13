@@ -80,7 +80,6 @@ export function useModeControls() {
       old ? { ...old, mode } : old,
     )
     setCacheData(['getClashMode'], mode)
-    setCacheData(['getAdaptiveSelection'], null)
     await Promise.allSettled([
       refreshClashConfig(),
       refetchBackendMode(),
@@ -104,12 +103,22 @@ export function useModeControls() {
       pin: boolean,
       persist: boolean,
       network: string,
+      retestMinutes: number,
     ) => {
       if (optimisticMode !== null) return
       setApplying(true)
       try {
         const result = await mutate(
-          () => enableAdaptiveMode(profile, node, probe, pin, persist, network),
+          () =>
+            enableAdaptiveMode(
+              profile,
+              node,
+              probe,
+              pin,
+              persist,
+              network,
+              retestMinutes,
+            ),
           {
             id: 'patch-clash-mode',
             errorNotice: false,
@@ -117,12 +126,14 @@ export function useModeControls() {
         )
         if (!result.ok) return
         setCacheData(['getClashMode'], 'adaptive')
-        setCacheData(['getAdaptiveSelection'], {
+        setCacheData(['getAdaptiveSelection', profile], {
           profile,
           node,
           pin,
           persist,
           network,
+          retestMinutes,
+          probe,
         })
         setCacheData<BaseConfig>(['getClashConfig'], (old) =>
           old ? { ...old, mode: 'rule' } : old,

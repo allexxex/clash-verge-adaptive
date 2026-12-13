@@ -36,7 +36,7 @@ vi.mock('@/services/cmds', () => ({
   getSidecarFailure: vi.fn().mockResolvedValue({ revision: 0, detail: null }),
   getRuntimeState: vi.fn().mockResolvedValue({ mode: 'NotRunning' }),
 }))
-vi.mock('@/services/query-client', () => ({ revalidateQueries: vi.fn() }))
+vi.mock('@/services/query-client', () => ({ revalidateQueryNames: vi.fn() }))
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 

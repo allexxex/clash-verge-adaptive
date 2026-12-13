@@ -3,7 +3,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useEffect } from 'react'
 
 import { takeAdaptiveRequest } from '@/services/cmds'
-import { revalidateQueries } from '@/services/query-client'
+import { revalidateQueryNames } from '@/services/query-client'
 import { useAppDispatch, useAppReads } from '@/store/app-store-context'
 
 import { createEventBus } from './create-bus-handlers'
@@ -22,7 +22,7 @@ export const useEventBus = (
 
   useEffect(() => {
     const revalidateKeys = (keys: readonly string[]) => {
-      void revalidateQueries(keys.map((key) => [key]))
+      void revalidateQueryNames(keys)
     }
     const { readPendingFailures } = reads
     const readRunState = () => {

@@ -8,6 +8,7 @@ import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { independentTLSFixture } from './adaptive-smoke-tls.mjs'
 
 const local = '127.0.0.1'
 const host = 'desktop-restart.smoke.test'
@@ -41,6 +42,7 @@ export async function smokeDesktopRestart({ data, launch, proxyPort }) {
   const proxy = http.createServer()
   const sockets = new Set()
   const deliveries = []
+  const independentTLS = await independentTLSFixture()
   let queries = 0
   // A local resolver keeps direct-path lookups inside this fixture.
   dns.on('message', (query, from) => {
@@ -51,6 +53,7 @@ export async function smokeDesktopRestart({ data, launch, proxyPort }) {
     dns.send(answer, from.port, from.address)
   })
   proxy.on('connect', (request, socket, head) => {
+    if (request.url === 'www.gstatic.com:443') return independentTLS.accept(socket, head)
     if (![host + ':8080', warmup + ':8080'].includes(request.url) || head.length) return socket.destroy()
     sockets.add(socket)
     socket.once('close', () => sockets.delete(socket))
@@ -72,6 +75,7 @@ export async function smokeDesktopRestart({ data, launch, proxyPort }) {
     const save = (file, value) => fs.writeFile(path.join(data, file), JSON.stringify(value))
     await fs.mkdir(path.join(data, 'profiles'), { recursive: true })
     await save('profiles/lab.yaml', {
+      tls: { 'custom-certifactes': [independentTLS.certificate] },
       proxies: [{ name: 'Fixture', type: 'http', server: local, port: proxy.address().port }],
       rules: ['MATCH,REJECT'],
     })
@@ -127,6 +131,8 @@ export async function smokeDesktopRestart({ data, launch, proxyPort }) {
     }
     let scope
     const exercise = expected => async runtime => {
+      const version = await api('/version')
+      assert(version.capabilities?.includes('destination-persistence-v4'), 'Verified permanent learning requires the v4 core')
       const current = runtime.match(/destination-network:\s*['"]?(verge-v1-[a-f0-9]{64})/)?.[1]
       assert(current && /destination-network-auto:\s*true/.test(runtime), 'Saved adaptive settings were not applied')
       assert(runtime.includes(resolver), 'Local test resolver is missing')
@@ -148,7 +154,9 @@ export async function smokeDesktopRestart({ data, launch, proxyPort }) {
     await launch(exercise('race'))
     assert(queries > 0, 'Direct path did not consult the local test resolver')
     await launch(exercise('disk-cache'))
+    independentTLS.verify()
   } finally {
+    independentTLS.close()
     if (listener.listening) listener.close()
     for (const socket of sockets) socket.destroy()
     proxy.close()

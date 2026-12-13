@@ -34,29 +34,30 @@ func configRouter() http.Handler {
 }
 
 type configSchema struct {
-	Port              *int                     `json:"port"`
-	SocksPort         *int                     `json:"socks-port"`
-	RedirPort         *int                     `json:"redir-port"`
-	TProxyPort        *int                     `json:"tproxy-port"`
-	MixedPort         *int                     `json:"mixed-port"`
-	Tun               *tunSchema               `json:"tun"`
-	TuicServer        *tuicServerSchema        `json:"tuic-server"`
-	ShadowSocksConfig *string                  `json:"ss-config"`
-	VmessConfig       *string                  `json:"vmess-config"`
-	TcptunConfig      *string                  `json:"tcptun-config"`
-	UdptunConfig      *string                  `json:"udptun-config"`
-	AllowLan          *bool                    `json:"allow-lan"`
-	SkipAuthPrefixes  *[]netip.Prefix          `json:"skip-auth-prefixes"`
-	LanAllowedIPs     *[]netip.Prefix          `json:"lan-allowed-ips"`
-	LanDisAllowedIPs  *[]netip.Prefix          `json:"lan-disallowed-ips"`
-	BindAddress       *string                  `json:"bind-address"`
-	Mode              *tunnel.TunnelMode       `json:"mode"`
-	LogLevel          *log.LogLevel            `json:"log-level"`
-	IPv6              *bool                    `json:"ipv6"`
-	Sniffing          *bool                    `json:"sniffing"`
-	TcpConcurrent     *bool                    `json:"tcp-concurrent"`
-	FindProcessMode   *process.FindProcessMode `json:"find-process-mode"`
-	InterfaceName     *string                  `json:"interface-name"`
+	DestinationRetestMinutes *int                     `json:"destination-retest-minutes,omitempty"`
+	Port                     *int                     `json:"port"`
+	SocksPort                *int                     `json:"socks-port"`
+	RedirPort                *int                     `json:"redir-port"`
+	TProxyPort               *int                     `json:"tproxy-port"`
+	MixedPort                *int                     `json:"mixed-port"`
+	Tun                      *tunSchema               `json:"tun"`
+	TuicServer               *tuicServerSchema        `json:"tuic-server"`
+	ShadowSocksConfig        *string                  `json:"ss-config"`
+	VmessConfig              *string                  `json:"vmess-config"`
+	TcptunConfig             *string                  `json:"tcptun-config"`
+	UdptunConfig             *string                  `json:"udptun-config"`
+	AllowLan                 *bool                    `json:"allow-lan"`
+	SkipAuthPrefixes         *[]netip.Prefix          `json:"skip-auth-prefixes"`
+	LanAllowedIPs            *[]netip.Prefix          `json:"lan-allowed-ips"`
+	LanDisAllowedIPs         *[]netip.Prefix          `json:"lan-disallowed-ips"`
+	BindAddress              *string                  `json:"bind-address"`
+	Mode                     *tunnel.TunnelMode       `json:"mode"`
+	LogLevel                 *log.LogLevel            `json:"log-level"`
+	IPv6                     *bool                    `json:"ipv6"`
+	Sniffing                 *bool                    `json:"sniffing"`
+	TcpConcurrent            *bool                    `json:"tcp-concurrent"`
+	FindProcessMode          *process.FindProcessMode `json:"find-process-mode"`
+	InterfaceName            *string                  `json:"interface-name"`
 }
 
 type tunSchema struct {
@@ -339,6 +340,23 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if general == nil {
+		render.Status(r, http.StatusBadRequest)
+		render.JSON(w, r, ErrBadRequest)
+		return
+	}
+	if minutes := general.DestinationRetestMinutes; minutes != nil {
+		// A period-only patch must not recreate listeners, TUN or connections.
+		// Reject mixed requests rather than silently dropping other changes.
+		general.DestinationRetestMinutes = nil
+		if *general != (configSchema{}) || !tunnel.SetDestinationRetestMinutes("VERGE-ADAPTIVE", *minutes) {
+			render.Status(r, http.StatusBadRequest)
+			render.JSON(w, r, ErrBadRequest)
+			return
+		}
+		render.NoContent(w, r)
+		return
+	}
 	if general.AllowLan != nil {
 		listener.SetAllowLan(*general.AllowLan)
 	}

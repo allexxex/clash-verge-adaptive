@@ -47,11 +47,11 @@ func TestDestinationNetworkIsolationDuringDial(t *testing.T) {
 		t.Fatal(got)
 	}
 	key := destinationKey{host: "network.test", port: 443, network: sha256.Sum256([]byte("home"))}
-	if got, _ := f.destination.preference(key); got != "b" {
+	if got, _ := f.destination.preference(key); got.choice != "b" {
 		t.Fatal("old network lost its result", got)
 	}
 	key.network = sha256.Sum256([]byte("office"))
-	if got, _ := f.destination.preference(key); got != "" {
+	if got, _ := f.destination.preference(key); got.choice != "" {
 		t.Fatal("in-flight result leaked into new network", got)
 	}
 	c, decision := f.DialDestinationWithDecision(context.Background(), metadata)

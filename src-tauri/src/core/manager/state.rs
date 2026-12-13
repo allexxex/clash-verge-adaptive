@@ -52,19 +52,17 @@ fn sidecar_config_without_tun(yaml: &str) -> Result<std::string::String> {
 
 const SIDECAR_READINESS_ATTEMPTS: usize = 30;
 
-fn validate_persistent_core(saved: &serde_yaml_ng::Mapping, capabilities: Option<&serde_json::Value>) -> Result<()> {
-    let persistent = saved.get("mode").and_then(serde_yaml_ng::Value::as_str) == Some("adaptive")
-        && saved
-            .get(crate::enhance::adaptive::KEY)
-            .and_then(|choice| choice.get("persist"))
-            .and_then(serde_yaml_ng::Value::as_bool)
-            == Some(true);
+fn validate_adaptive_learning_core(
+    saved: &serde_yaml_ng::Mapping,
+    capabilities: Option<&serde_json::Value>,
+) -> Result<()> {
+    let adaptive = saved.get("mode").and_then(serde_yaml_ng::Value::as_str) == Some("adaptive");
     anyhow::ensure!(
-        !persistent
+        !adaptive
             || capabilities
                 .and_then(serde_json::Value::as_array)
-                .is_some_and(|caps| caps.iter().any(|cap| cap == "destination-persistence-v2")),
-        "Saved persistent learning requires a core with destination-persistence-v2 support"
+                .is_some_and(|caps| caps.iter().any(|cap| cap == "destination-persistence-v4")),
+        "Saved adaptive learning requires a core with destination-persistence-v4 support"
     );
     Ok(())
 }
@@ -347,7 +345,7 @@ impl CoreManager {
             })
             .await
             .context("Mihomo readiness probe timed out")??;
-            validate_persistent_core(&saved.0, version.extra.get("capabilities"))
+            validate_adaptive_learning_core(&saved.0, version.extra.get("capabilities"))
         })
         .await;
         if let Err(readiness_error) = readiness {
@@ -790,23 +788,26 @@ mod tests {
 
 #[cfg(test)]
 mod adaptive_sidecar_tests {
-    use super::{sidecar_config_without_tun, validate_persistent_core};
+    use super::{sidecar_config_without_tun, validate_adaptive_learning_core};
     use serde_yaml_ng::Value;
 
     #[test]
-    fn persistent_restart_requires_the_network_isolation_capability() -> anyhow::Result<()> {
-        let saved = serde_yaml_ng::from_str("mode: adaptive\nverge-adaptive: {persist: true}")?;
-        let current = serde_json::json!(["destination-aware", "destination-persistence-v2"]);
-        let old = serde_json::json!(["destination-aware", "destination-network"]);
-        assert!(validate_persistent_core(&saved, Some(&current)).is_ok());
-        assert!(validate_persistent_core(&saved, Some(&old)).is_err());
-        assert!(validate_persistent_core(&saved, None).is_err());
-        for legacy in [
-            "mode: rule\nverge-adaptive: {persist: true}",
+    fn adaptive_restart_requires_configurable_learning_support() -> anyhow::Result<()> {
+        let current = serde_json::json!(["destination-aware", "destination-persistence-v4"]);
+        let old = serde_json::json!(["destination-aware", "destination-persistence-v3"]);
+        for saved in [
+            "mode: adaptive\nverge-adaptive: {persist: true}",
             "mode: adaptive\nverge-adaptive: {persist: false}",
             "mode: adaptive\nverge-adaptive: {node: SG}",
         ] {
-            assert!(validate_persistent_core(&serde_yaml_ng::from_str(legacy)?, None).is_ok());
+            let saved = serde_yaml_ng::from_str(saved)?;
+            assert!(validate_adaptive_learning_core(&saved, Some(&current)).is_ok());
+            assert!(validate_adaptive_learning_core(&saved, Some(&old)).is_err());
+            assert!(validate_adaptive_learning_core(&saved, None).is_err());
+        }
+        for mode in ["rule", "global", "direct"] {
+            let saved = serde_yaml_ng::from_str(&format!("mode: {mode}\nverge-adaptive: {{persist: true}}"))?;
+            assert!(validate_adaptive_learning_core(&saved, None).is_ok());
         }
         Ok(())
     }

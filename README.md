@@ -4,6 +4,12 @@ A community fork of [Clash Verge Rev](https://github.com/clash-verge-rev/clash-v
 
 自适应分流只在 **DIRECT（直连）和你明确选择的一个节点**之间选择。不会扫描订阅中的其他节点，也不会自动切到未选的 NAT 节点。
 
+## Adaptive rule subscriptions
+
+The optional [Cloudflare Worker](cloudflare/README.md) and [self-hosted Go origin](docs/RULE-PUBLISHING.md) serve only routing decisions. Keep your existing node subscription and manually selected exit on each device. The learning desktop publishes a snapshot after local approval. Clients can poll the same private rule links for updates. Do not share read URLs or use a desktop's direct exceptions on an unrelated network.
+
+For the Windows rules edition, extract the portable package into a private directory. Run the included publishing enable script, start Adaptive, enable persistent learning and open `rule-publisher/admin.url`. Bind the active environment before publishing. [Rebuild instructions](docs/RULES-REBUILD.md) cover the desktop and core separately. The Shadowrocket configuration has syntax and HTTP coverage only. Actual iOS behavior still requires device testing.
+
 ## Downloads
 
 [Releases](https://github.com/allexxex/clash-verge-adaptive/releases) contains published packages. A successful build alone does not establish that an operating system, proxy protocol or Internet service works correctly. Read each release's test results and limitations before upgrading.
@@ -43,7 +49,7 @@ Historical Windows VM tests for the earlier portable test build exercised real T
 
 The selector measures connection establishment per domain and port. It does not promise lower end-to-end latency or application success. Optional TLS probes use separate connections and require consent. Business payloads are sent only on the selected connection. See [the core design](core/docs/destination-aware-fallback.md) for supported protocols and limits.
 
-Enable persistent learning in the Adaptive dialog to retain choices for up to 24 hours. The desktop isolates them by the detected IPv4 gateway network, subscription and selected node configuration. The optional network label adds another boundary. Unknown networks use uncached selection until a complete fingerprint is available. Restored preferences are compared again after ten minutes. This option is off by default. Shadowrocket subscription export is under separate development and is not included in this release.
+New Adaptive selections remember routes locally by default, with no time limit or scheduled retest. An existing false value, including the RC.2 default, stays disabled. Preferences are saved separately per subscription. Changing only the interval preserves open connections. Set a retest interval to compare paths on the next new connection after that interval. The desktop isolates choices by the observed IPv4 gateway network, subscription, selected node definition and optional network label. When identity or node availability is unknown, the selected node is the fallback. Until forwarding has been demonstrated with verified TLS through the selected node, no new direct probe may start. Legacy direct records require a fresh comparison. HTTP and SOCKS5 use a TLS-only check of www.gstatic.com via the chosen node. See [learning and recovery tests](ADAPTIVE-TESTING.md#persistent-learning).
 
 Automatic application and core updates are disabled for this fork until a dedicated, signed update channel is available. Updates must come from this repository's releases.
 

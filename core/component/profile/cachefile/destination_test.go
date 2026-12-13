@@ -21,7 +21,7 @@ func openDestinationTestCache(t *testing.T) *CacheFile {
 	return c
 }
 
-func TestDestinationChoiceSurvivesReopen(t *testing.T) {
+func TestDestinationChoiceSurvivesReopenAndYears(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cache.db")
 	open := func() *CacheFile {
 		t.Helper()
@@ -31,13 +31,11 @@ func TestDestinationChoiceSurvivesReopen(t *testing.T) {
 		}
 		return &CacheFile{DB: db}
 	}
-	key := [32]byte{1, 2, 3}
-	collision := [32]byte{1, 2, 4}
-	now := time.Unix(1000, 0)
-	expires := now.Add(time.Minute)
+	key, collision := [32]byte{1, 2, 3}, [32]byte{1, 2, 4}
+	checkedAt := time.Date(2026, 12, 31, 23, 59, 59, 123, time.UTC)
+	future := time.Date(2227, 1, 1, 0, 0, 0, 0, time.UTC)
 	c := open()
-	if err := c.StoreDestinationChoice(key, 2, expires, now); err != nil {
-		_ = c.Close()
+	if err := c.StoreDestinationChoice(key, 2, checkedAt); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Close(); err != nil {
@@ -45,34 +43,32 @@ func TestDestinationChoiceSurvivesReopen(t *testing.T) {
 	}
 	c = open()
 	defer c.Close()
-	if got, expiration := c.DestinationChoice(key, now); got != 2 || !expiration.Equal(expires) {
-		t.Fatalf("reopened choice = %d, expiry = %v", got, expiration)
+	if got, checked := c.DestinationChoice(key, future); got != 2 || !checked.Equal(checkedAt.Truncate(time.Second)) {
+		t.Fatalf("reopened choice = %d, checked = %v", got, checked)
 	}
-	if got, _ := c.DestinationChoice(collision, now); got != 0 {
-		t.Fatal("another digest reused a colliding slot")
+	if got, _ := c.DestinationChoice(collision, future); got != 0 {
+		t.Fatal("another digest reused a choice")
 	}
-	if got, _ := c.DestinationChoice(key, expires); got != 0 {
-		t.Fatal("expired preference was reused")
-	}
-	other := [32]byte{1, 3, 3}
-	if err := c.StoreDestinationChoice(other, 1, expires.Add(time.Minute), expires); err != nil {
+	if err := c.StoreDestinationChoice(collision, 1, future); err != nil {
 		t.Fatal(err)
 	}
-	err := c.DB.View(func(tx *bbolt.Tx) error {
-		slot := destinationChoiceSlot(key)
-		if tx.Bucket(bucketDestinationChoices).Get(slot[:]) != nil {
-			t.Error("expired preference was left in the cache")
-		}
-		return nil
-	})
-	if err != nil {
+	if got, _ := c.DestinationChoice(key, future); got != 2 {
+		t.Fatal("a later write removed an old choice")
+	}
+	if err := c.StoreDestinationChoice(key, 1, future); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.StoreDestinationChoice(other, 0, time.Time{}, expires); err != nil {
+	if got, checked := c.DestinationChoice(key, checkedAt); got != 1 || !checked.Equal(future) {
+		t.Fatal("a corrected choice was lost after the wall clock moved backwards")
+	}
+	if err := c.StoreDestinationChoice(key, 0, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := c.DestinationChoice(other, expires); got != 0 {
-		t.Fatal("deleted preference was reused")
+	if got, _ := c.DestinationChoice(key, future); got != 0 {
+		t.Fatal("deleted choice was reused")
+	}
+	if got, _ := c.DestinationChoice(collision, future); got != 1 {
+		t.Fatal("deletion affected a different full digest")
 	}
 }
 
@@ -80,10 +76,8 @@ func TestDestinationChoiceRejectsMalformedRecords(t *testing.T) {
 	c := openDestinationTestCache(t)
 	now := time.Unix(1000, 0)
 	key := [32]byte{1, 2, 3}
-	valid := make([]byte, destinationChoiceRecordSize)
-	copy(valid, key[:])
-	binary.BigEndian.PutUint64(valid[32:40], uint64(now.Add(time.Minute).Unix()))
-	valid[40] = 2
+	encoded := encodeDestinationChoice(2, now)
+	valid := encoded[:]
 	changed := func(offset int, value byte) []byte {
 		record := append([]byte(nil), valid...)
 		record[offset] = value
@@ -94,11 +88,11 @@ func TestDestinationChoiceRejectsMalformedRecords(t *testing.T) {
 		record []byte
 	}{
 		{"empty", nil},
-		{"truncated", valid[:40]},
+		{"truncated", valid[:8]},
 		{"oversized", append(append([]byte(nil), valid...), 0)},
-		{"wrong digest", changed(31, 1)},
-		{"zero candidate", changed(40, 0)},
-		{"unknown candidate", changed(40, 3)},
+		{"invalid timestamp", changed(0, 0x80)},
+		{"zero candidate", changed(8, 0)},
+		{"unknown candidate", changed(8, 3)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			err := c.DB.Update(func(tx *bbolt.Tx) error {
@@ -106,51 +100,91 @@ func TestDestinationChoiceRejectsMalformedRecords(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				slot := destinationChoiceSlot(key)
-				return bucket.Put(slot[:], test.record)
+				return bucket.Put(key[:], test.record)
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if choice, expires := c.DestinationChoice(key, now); choice != 0 || !expires.IsZero() {
-				t.Fatalf("malformed record returned choice %d, expiry %v", choice, expires)
+			if choice, checked := c.DestinationChoice(key, now); choice != 0 || !checked.IsZero() {
+				t.Fatalf("malformed record returned choice %d, checked %v", choice, checked)
+			}
+			if err := c.StoreDestinationChoice(key, 0, time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.DB.View(func(tx *bbolt.Tx) error {
+				if tx.Bucket(bucketDestinationChoices).Get(key[:]) != nil {
+					t.Error("bad record was not deleted")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
 }
 
-func TestDestinationChoiceUnavailableDatabase(t *testing.T) {
+func TestDestinationChoiceInvalidWrites(t *testing.T) {
+	c := openDestinationTestCache(t)
+	key := [32]byte{1}
 	now := time.Unix(1000, 0)
-	key := [32]byte{1, 2, 3}
+	if err := c.StoreDestinationChoice(key, 1, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		choice  byte
+		checked time.Time
+	}{
+		{3, now}, {1, time.Time{}}, {1, time.Unix(-1, 0)},
+	} {
+		if err := c.StoreDestinationChoice(key, test.choice, test.checked); err == nil {
+			t.Fatal("invalid write succeeded")
+		}
+	}
+	if got, checked := c.DestinationChoice(key, now); got != 1 || !checked.Equal(now) {
+		t.Fatal("invalid write changed a valid choice")
+	}
+}
+
+func TestDestinationChoiceUnavailableDatabase(t *testing.T) {
+	now, key := time.Unix(1000, 0), [32]byte{1, 2, 3}
 	unavailable := &CacheFile{}
-	if choice, expires := unavailable.DestinationChoice(key, now); choice != 0 || !expires.IsZero() {
+	if choice, checked := unavailable.DestinationChoice(key, now); choice != 0 || !checked.IsZero() {
 		t.Fatal("unavailable database returned a choice")
 	}
-	if err := unavailable.StoreDestinationChoice(key, 1, now.Add(time.Minute), now); err != nil {
-		t.Fatalf("unavailable cache must remain optional: %v", err)
+	if err := unavailable.StoreDestinationChoice(key, 1, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := unavailable.MigrateDestinationChoices(now); err != nil {
+		t.Fatal(err)
 	}
 	c := openDestinationTestCache(t)
-	if err := c.StoreDestinationChoice(key, 2, now.Add(time.Minute), now); err != nil {
+	if err := c.StoreDestinationChoice(key, 2, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if choice, expires := c.DestinationChoice(key, now); choice != 0 || !expires.IsZero() {
+	if choice, checked := c.DestinationChoice(key, now); choice != 0 || !checked.IsZero() {
 		t.Fatal("closed database returned a choice")
 	}
-	if err := c.StoreDestinationChoice(key, 1, now.Add(time.Minute), now); !errors.Is(err, bbolt.ErrDatabaseNotOpen) {
-		t.Fatalf("closed database write error = %v", err)
+	if err := c.StoreDestinationChoice(key, 1, now); !errors.Is(err, bbolt.ErrDatabaseNotOpen) {
+		t.Fatalf("closed write: %v", err)
+	}
+	if err := c.MigrateDestinationChoices(now); !errors.Is(err, bbolt.ErrDatabaseNotOpen) {
+		t.Fatalf("closed migration: %v", err)
 	}
 }
 
-func TestDestinationChoiceCapacity(t *testing.T) {
+func TestDestinationChoicesDoNotEvictCollisions(t *testing.T) {
 	c := openDestinationTestCache(t)
-	now := time.Unix(1000, 0)
-	expires := now.Add(time.Minute)
+	checkedAt := time.Unix(1000, 0)
+	keyFor := func(index int) [32]byte {
+		key := [32]byte{1, 2}
+		binary.BigEndian.PutUint64(key[24:], uint64(index))
+		return key
+	}
 	for index := 0; index < 8192; index++ {
-		key := [32]byte{byte(index >> 8), byte(index)}
-		if err := c.StoreDestinationChoice(key, 2, expires, now); err != nil {
+		if err := c.StoreDestinationChoice(keyFor(index), byte(index%2+1), checkedAt); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -158,26 +192,20 @@ func TestDestinationChoiceCapacity(t *testing.T) {
 	if err := c.DB.View(func(tx *bbolt.Tx) error {
 		return tx.Bucket(bucketDestinationChoices).ForEach(func(key, value []byte) error {
 			count++
-			if len(key) != 2 || len(value) != destinationChoiceRecordSize {
-				t.Error("cache contains an invalid slot or record")
+			if len(key) != 32 || len(value) != destinationChoiceRecordSize {
+				t.Error("invalid full key or record")
 			}
 			return nil
 		})
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if count != 4096 {
-		t.Fatalf("8192 destinations retained %d records, want 4096", count)
+	if count != 8192 {
+		t.Fatalf("8192 same-slot destinations retained %d records", count)
 	}
-	for index := 0; index < 4096; index++ {
-		old := [32]byte{byte(index >> 8), byte(index)}
-		newer := old
-		newer[0] |= 0x10
-		if choice, _ := c.DestinationChoice(old, now); choice != 0 {
-			t.Fatal("evicted digest reused the newer record in its slot")
-		}
-		if choice, _ := c.DestinationChoice(newer, now); choice != 2 {
-			t.Fatal("newer digest was not retained in its slot")
+	for index := 0; index < 8192; index++ {
+		if choice, checked := c.DestinationChoice(keyFor(index), checkedAt.AddDate(200, 0, 0)); choice != byte(index%2+1) || !checked.Equal(checkedAt) {
+			t.Fatalf("destination %d was overwritten or expired", index)
 		}
 	}
 }

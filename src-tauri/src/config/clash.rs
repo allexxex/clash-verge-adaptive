@@ -145,11 +145,7 @@ impl IClashTemp {
     }
 
     pub fn patch_config(&mut self, patch: &Mapping) {
-        if let Some(mode) = patch.get("mode").and_then(Value::as_str)
-            && mode != "adaptive"
-        {
-            self.0.remove(crate::enhance::adaptive::KEY);
-        }
+        crate::enhance::adaptive::remember_profile(&mut self.0, patch);
         for (key, value) in patch.iter() {
             self.0.insert(key.to_owned(), value.to_owned());
         }
@@ -283,6 +279,51 @@ pub struct ClashInfo {
     pub server: String,
     /// clash secret
     pub secret: Option<String>,
+}
+
+#[test]
+fn adaptive_preferences_survive_other_modes() -> Result<()> {
+    let mut saved = IClashTemp(serde_yaml_ng::from_str(
+        "mode: adaptive\nverge-adaptive: {node: SG, profile: one, probe: true, pin: false, persist: false, retest_minutes: 60}",
+    )?);
+    let preferences = saved.0[crate::enhance::adaptive::KEY].clone();
+    for mode in ["rule", "global", "direct", "adaptive"] {
+        let patch = Mapping::from_iter([("mode".into(), mode.into())]);
+        saved.patch_config(&patch);
+        assert_eq!(saved.get_mode().as_deref(), Some(mode));
+        assert_eq!(saved.0[crate::enhance::adaptive::KEY], preferences);
+    }
+    Ok(())
+}
+
+#[test]
+fn adaptive_profiles_keep_independent_settings_after_serialization() -> Result<()> {
+    use crate::enhance::adaptive::{KEY, PROFILES_KEY, Selection, remove_internal_settings};
+    let mut config = IClashTemp(serde_yaml_ng::from_str(
+        "mode: adaptive\nverge-adaptive: {node: A, group: old-selector, profile: a, probe: false, pin: false, persist: false, retest_minutes: 60}",
+    )?);
+    let a = Selection::for_profile(&config.0, "a")?;
+    assert!(Selection::for_profile(&config.0, "b").is_err());
+    let b = Selection {
+        profile: "b".into(),
+        node: "B".into(),
+        retest_minutes: 1440,
+        ..Selection::default()
+    };
+    config.patch_config(&b.patch()?);
+    let mut restored = IClashTemp(serde_yaml_ng::from_str(&serde_yaml_ng::to_string(&config.0)?)?);
+    assert!(!Selection::for_profile(&restored.0, "a")?.persist);
+    assert_eq!(Selection::for_profile(&restored.0, "a")?.retest_minutes, 60);
+    assert!(Selection::for_profile(&restored.0, "b")?.persist);
+    assert_eq!(Selection::for_profile(&restored.0, "b")?.retest_minutes, 1440);
+    restored.patch_config(&a.patch()?);
+    assert_eq!(Selection::for_profile(&restored.0, "b")?.node, "B");
+    restored.patch_config(&Mapping::from_iter([("mode".into(), "rule".into())]));
+    remove_internal_settings(&mut restored.0);
+    assert!(!restored.0.contains_key(KEY));
+    assert!(!restored.0.contains_key(PROFILES_KEY));
+    assert_eq!(restored.get_mode().as_deref(), Some("rule"));
+    Ok(())
 }
 
 #[test]

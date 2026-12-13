@@ -573,6 +573,6 @@ func version(w http.ResponseWriter, r *http.Request) {
 	render.JSON(w, r, render.M{
 		"meta":         C.Meta,
 		"version":      C.Version,
-		"capabilities": []string{"destination-aware", "destination-vless-tls", "destination-hysteria2-tls", "destination-vmess-tls", "destination-persistence-v2"},
+		"capabilities": []string{"destination-aware", "destination-vless-tls", "destination-hysteria2-tls", "destination-vmess-tls", "destination-persistence-v2", "destination-persistence-v3", "destination-persistence-v4"},
 	})
 }

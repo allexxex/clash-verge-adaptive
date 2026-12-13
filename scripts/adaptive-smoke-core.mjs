@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import dgram from 'node:dgram'
 import { once } from 'node:events'
 import fs from 'node:fs/promises'
@@ -10,6 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
+import { independentTLSFixture } from './adaptive-smoke-tls.mjs'
 
 const argument = process.argv[2]
 if (!argument || argument === '--help' || process.argv.length !== 3) {
@@ -18,6 +19,7 @@ if (!argument || argument === '--help' || process.argv.length !== 3) {
   console.log('Optional: CVA_WINDOWS_TUN=1 (GitHub-hosted Windows x64 runners only)')
   console.log('Optional: CVA_AUTO_NETWORK=1 (native host, read-only local gateway identification)')
   console.log('Optional: CVA_AUTO_NETWORK_STRICT_FIRST=1 (require a disk-cache hit on the first request)')
+  console.log('Requires native Go for ephemeral TLS certificates; optional CVA_GO=<go executable>')
   process.exit(argument === '--help' ? 0 : 2)
 }
 
@@ -67,12 +69,12 @@ if (autoNetwork) {
 let decoyAttempts = 0
 let healthCheckConnections = 0
 let loserApplicationBytes = 0
+let losingProxyPeerCloses = 0
 let child
 let dnsServer
 let coreFailure
 let stopping = false
 let coreLog = ''
-let directRequestObserved = false
 let result
 let tunContext
 let phase = 'fixture setup'
@@ -81,6 +83,7 @@ let scenario = 'network-a-cold'
 let coreStarts = 0
 let autoRequests = 0
 let autoVerification
+let independentTLS
 const proxyConnects = { direct: 0, selected: 0, health: 0, unexpected: 0 }
 
 async function windowsSnapshot() {
@@ -205,14 +208,6 @@ async function assertWindowsTunReleased() {
   throw new Error('The isolated Windows TUN adapter or routes remained after cleanup')
 }
 
-function acknowledgeLosingProxies() {
-  for (const socket of losingSockets) {
-    if (!socket.destroyed && !socket.writableEnded) {
-      socket.end('HTTP/1.1 200 Connection Established\r\n\r\n')
-    }
-  }
-}
-
 function track(socket) {
   sockets.add(socket)
   socket.once('close', () => sockets.delete(socket))
@@ -257,10 +252,6 @@ function application(via) {
       const rows = deliveries.get(token) || []
       rows.push({ via, payload: Buffer.concat(chunks).toString(), response })
       deliveries.set(token, rows)
-      if (via === 'DIRECT') {
-        directRequestObserved = true
-        acknowledgeLosingProxies()
-      }
       // Hold the response until /connections has identified this live exchange.
     })
   })
@@ -374,29 +365,6 @@ async function waitForInbound(port) {
   }), 'mixed proxy listener')
 }
 
-function fixtureNetworks(proxyPorts, destinations) {
-  // The bounded disk cache deliberately evicts colliding 12-bit slots. Choose
-  // fixture labels without collisions so this test checks network isolation,
-  // not the independent capacity/eviction policy tested in cachefile.
-  for (let attempt = 0; attempt < 100; attempt++) {
-    const a = `smoke-network-a-${randomUUID()}`
-    const b = `smoke-network-b-${randomUUID()}`
-    const slots = []
-    for (const [network, port] of [[a, proxyPorts[0]], [b, proxyPorts[0]], [a, proxyPorts[1]]]) {
-      const fields = [network, 'VERGE-ADAPTIVE', 'SELECTED', 'Http', `127.0.0.1:${port}`, 'DIRECT', 'Direct', '']
-      const scope = createHash('sha256').update(JSON.stringify(fields)).digest()
-      for (const [host, destinationPort] of destinations) {
-        const portBytes = Buffer.alloc(2)
-        portBytes.writeUInt16BE(destinationPort)
-        const digest = createHash('sha256').update(scope).update(portBytes).update(host).digest()
-        slots.push(((digest[0] & 15) << 8) | digest[1])
-      }
-    }
-    if (new Set(slots).size === slots.length) return { a, b }
-  }
-  throw new Error('Could not allocate non-colliding history fixtures')
-}
-
 async function assertHistoryPrivacy(networks) {
   const bytes = await fs.readFile(path.join(temporary, 'cache.db'))
   assert(bytes.length > 0, 'No disk cache was created')
@@ -438,6 +406,7 @@ function businessRequest(port, host, destinationPort, token, payload, address) {
 }
 
 try {
+  independentTLS = await independentTLSFixture()
   if (windowsTun) tunContext = await prepareWindowsTun()
   dnsServer = dgram.createSocket('udp4')
   dnsServer.on('error', error => fixtureErrors.push(error.message))
@@ -485,16 +454,22 @@ try {
     response.writeHead(400).end()
   }
   const handleProxyConnect = (request, socket, head) => {
+    if (request.url === 'www.gstatic.com:443') return independentTLS.accept(socket, head)
     const directDestination = [...directHosts].some(host => request.url === `${host}:${directPort}`)
     const selectedDestination = [...selectedHosts].some(host => request.url === `${host}:${closedPort}`)
     if (directDestination) {
       proxyConnects.direct++
-      // A late CONNECT acknowledgement must never receive the winning payload.
+      // DIRECT may be learned only after the selected proxy's handshake also
+      // succeeds. Delay that handshake independently of application delivery.
       losingSockets.add(socket)
-      socket.once('close', () => losingSockets.delete(socket))
+      const timer = setTimeout(() => {
+        if (!socket.destroyed) socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      }, 150)
+      // Node's CONNECT sockets can retain their writable half after peer FIN.
+      socket.once('end', () => { losingProxyPeerCloses++; socket.end() })
+      socket.once('close', () => { clearTimeout(timer); losingSockets.delete(socket) })
       loserApplicationBytes += head.length
       socket.on('data', chunk => { loserApplicationBytes += chunk.length })
-      if (directRequestObserved) acknowledgeLosingProxies()
     } else if (selectedDestination) {
       proxyConnects.selected++
       if (head.length) fixtureErrors.push('Payload arrived before CONNECT was acknowledged')
@@ -527,7 +502,7 @@ try {
   const controllerPort = await availablePort()
   assert.equal(new Set([directPort, closedPort, proxyPort, replacementProxyPort, decoyPort, inboundPort, controllerPort]).size, 7,
     'OS reused a reserved port; rerun the smoke test')
-  const networks = fixtureNetworks([proxyPort, replacementProxyPort], [[directHost, directPort], [selectedHost, closedPort]])
+  const networks = { a: `smoke-network-a-${randomUUID()}`, b: `smoke-network-b-${randomUUID()}` }
   const configPath = path.join(temporary, 'config.yaml')
   const configuration = {
     'mixed-port': inboundPort,
@@ -535,6 +510,7 @@ try {
     'bind-address': '127.0.0.1',
     'external-controller': `127.0.0.1:${controllerPort}`,
     secret, mode: 'rule', ipv6: false,
+    tls: { 'custom-certifactes': [independentTLS.certificate] },
     'log-level': 'info', 'find-process-mode': 'off', 'geo-auto-update': false,
     dns: {
       enable: true, listen: '', ipv6: false, 'enhanced-mode': 'normal',
@@ -565,6 +541,8 @@ try {
   }, 'core startup')
   assert(version.capabilities?.includes('destination-aware'), 'Packaged core lacks destination-aware capability')
   assert(version.capabilities?.includes('destination-persistence-v2'), 'Packaged core lacks destination-persistence-v2 capability')
+  assert(version.capabilities?.includes('destination-persistence-v3'), 'Packaged core lacks destination-persistence-v3 capability')
+  assert(version.capabilities?.includes('destination-persistence-v4'), 'Packaged core lacks destination-persistence-v4 capability')
   phase = 'mixed proxy startup'
   await waitForInbound(inboundPort)
   phase = 'loopback exchanges'
@@ -630,7 +608,6 @@ try {
     await jsonRequest(controllerPort, '/cache/destination/sync', undefined, 'POST')
     await stopCore()
     await assertHistoryPrivacy(networks)
-    directRequestObserved = false
     configuration['proxy-groups'][0]['destination-network'] = network
     configuration.proxies[0].port = port
     await fs.writeFile(configPath, JSON.stringify(configuration, null, 2))
@@ -684,7 +661,6 @@ try {
     phase = scenario
     // Reload discards destination memory while retaining the observed host
     // identity. All records must survive before testing a full restart.
-    // A cache miss here fails explicitly; it is not assumed to be a collision.
     await jsonRequest(controllerPort, '/configs?force=true', { path: configPath }, 'PUT')
     await warmup()
     await checkExchange([autoTargetHost, closedPort, 'SELECTED', 'disk-cache'])
@@ -710,7 +686,6 @@ try {
     phase = 'isolated TUN startup'
     await jsonRequest(controllerPort, '/cache/destination/sync', undefined, 'POST')
     await stopCore()
-    directRequestObserved = false
     const dnsPort = await availablePort()
     configuration.dns = {
       ...configuration.dns,
@@ -783,11 +758,14 @@ try {
   assert.equal(loserApplicationBytes, 0, 'Application bytes reached the losing proxy')
   assert(dnsQueries.has(directHost) && dnsQueries.has(selectedHost), 'Local DNS was not exercised')
   assert.deepEqual(fixtureErrors, [])
+  independentTLS.verify()
   result = {
     passed: true, coreVersion: version.version, runner: runner || 'native',
     applicationRequests: requestCount, applicationDeliveries: requestCount,
     localHealthCheckConnections: healthCheckConnections,
     unselectedProxyAttempts: decoyAttempts, losingProxyApplicationBytes: loserApplicationBytes,
+    losingProxyPeerCloses,
+    independentTLS: independentTLS.stats,
     history: {
       coreStarts, sameNetworkRestart: true, networkIsolation: true,
       returnToOriginalNetwork: true, changedEndpointRejected: true, changedEndpointRestart: true,
@@ -809,6 +787,7 @@ try {
     completedExchanges: decisions.length,
     applicationDeliveries: [...deliveries.values()].reduce((count, rows) => count + rows.length, 0),
     dnsQueries: [...dnsQueries], proxyConnects,
+    independentTLS: independentTLS?.stats,
     unselectedProxyAttempts: decoyAttempts, losingProxyApplicationBytes: loserApplicationBytes,
     fixtureErrors,
   }, null, 2))
@@ -827,6 +806,7 @@ try {
     }
   }
   await stopCore()
+  independentTLS?.close()
   if (tunContext?.active) {
     try {
       await assertWindowsTunReleased()

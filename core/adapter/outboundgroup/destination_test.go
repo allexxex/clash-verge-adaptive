@@ -180,7 +180,7 @@ func TestDestinationConcurrentWarmDials(t *testing.T) {
 	}
 	f := destinationTestGroup(t, a, b, true)
 	m := &C.Metadata{Host: "example.test", DstPort: 443}
-	f.destination.preferred.Set(destinationKey{host: m.Host, port: m.DstPort}, a.Name())
+	f.destination.preferred.Set(destinationKey{host: m.Host, port: m.DstPort}, destinationPreference{choice: a.Name()})
 	var wg sync.WaitGroup
 	for i := 0; i < 32; i++ {
 		wg.Add(1)
@@ -215,7 +215,7 @@ func BenchmarkDestinationFallback(b *testing.B) {
 			f := destinationTestGroup(b, a, other, enabled)
 			m := &C.Metadata{Host: "example.test", DstPort: 443}
 			if enabled {
-				f.destination.preferred.Set(destinationKey{host: m.Host, port: m.DstPort}, a.Name())
+				f.destination.preferred.Set(destinationKey{host: m.Host, port: m.DstPort}, destinationPreference{choice: a.Name()})
 			}
 			ctx := context.Background()
 			b.ReportAllocs()

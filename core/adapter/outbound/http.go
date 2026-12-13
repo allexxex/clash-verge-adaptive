@@ -42,6 +42,12 @@ type HttpOption struct {
 	Headers        map[string]string `proxy:"headers,omitempty"`
 }
 
+// HTTPDestinationError is a gateway's report about the requested upstream.
+// It is not proof that the proxy itself is working.
+type HTTPDestinationError string
+
+func (e HTTPDestinationError) Error() string { return string(e) }
+
 // StreamConnContext implements C.ProxyAdapter
 func (h *Http) StreamConnContext(ctx context.Context, c net.Conn, metadata *C.Metadata) (net.Conn, error) {
 	if h.tlsConfig != nil {
@@ -139,6 +145,10 @@ func (h *Http) shakeHandContext(ctx context.Context, c net.Conn, br *bufio.Reade
 
 	if resp.StatusCode == http.StatusMethodNotAllowed {
 		return errors.New("CONNECT method not allowed by proxy")
+	}
+
+	if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusGatewayTimeout {
+		return HTTPDestinationError(resp.Status)
 	}
 
 	if resp.StatusCode >= http.StatusInternalServerError {

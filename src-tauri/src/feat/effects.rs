@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 pub(super) enum Effect {
     RestartCore,
     ClashConfig,
+    AdaptiveRetest,
     Autostart,
     Language,
     SystemProxy,
@@ -174,6 +175,17 @@ pub(super) fn clash_effects(patch: &serde_yaml_ng::Mapping) -> EffectPlan {
     EffectPlan {
         before_commit: effects,
         ..Default::default()
+    }
+}
+
+pub(super) fn adaptive_effects(patch: &serde_yaml_ng::Mapping, retest_only: bool) -> EffectPlan {
+    if retest_only {
+        EffectPlan {
+            before_commit: [Effect::AdaptiveRetest].into(),
+            ..Default::default()
+        }
+    } else {
+        clash_effects(patch)
     }
 }
 

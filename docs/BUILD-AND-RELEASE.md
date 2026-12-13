@@ -1,6 +1,6 @@
 # Building and publishing Clash Verge Adaptive
 
-This repository contains the complete application and its modified Mihomo source in `core/`. It is an experimental downstream distribution. It does not use a stock downloaded Mihomo core. Shadowrocket subscription publishing is not included.
+This repository contains the complete application and its modified Mihomo source in `core/`. It is an experimental downstream distribution. It does not use a stock downloaded Mihomo core. The optional [rule publisher](RULE-PUBLISHING.md) produces Mihomo rule providers and a Shadowrocket remote configuration. See [Cloudflare hosting](../cloudflare/README.md) and the [Windows portable rebuild](RULES-REBUILD.md).
 
 See the repository's [test procedure](https://github.com/allexxex/clash-verge-adaptive/blob/main/ADAPTIVE-TESTING.md) for source checks, artifact verification and manual application acceptance. The earlier Windows VM results apply only to their original package.
 
@@ -66,7 +66,7 @@ Installers use an independent application identity. Do not copy these files into
 
 Import a subscription, select Adaptive, and explicitly choose one supported static node. Leave the ChatGPT/OpenAI proxy-pinning option enabled for normal use. Create new connections and inspect their routes. Adaptive exits must be DIRECT or that selected node. Old connections can remain on the path selected when they started.
 
-To retain learned choices, enable **Remember learned routes after restart** in that dialog. With an active node, the switch saves immediately; otherwise choose a node and confirm any prompt. This is an opt-in setting. Choices are stored locally for up to 24 hours, separated by the observed network, subscription, selected node configuration and optional additional network label. Keep the same data directory when updating the portable application. Runtime preferences are still compared again after ten minutes. See [persistent-learning acceptance](../ADAPTIVE-TESTING.md#persistent-learning) for restart and network-switch checks.
+Adaptive starts with local persistence enabled and scheduled retests disabled. A previously stored false value stays disabled. Different subscriptions have independent settings. Use a v4-capable core with this desktop. Native smoke tests require a local Go toolchain for the ephemeral TLS fixture. Retest intervals range from 1 to 525600 minutes. Use the same writable portable data directory for upgrades. The network, subscription, full selected node definition and optional label define a learning scope. See [persistent learning acceptance](../ADAPTIVE-TESTING.md#persistent-learning) for validation and storage limits.
 
 The current distribution does not install or manage a privileged system service. Windows TUN requires an elevated launch. Unix TUN currently requires root; launching a graphical application as root can be restricted by the desktop session. That flow has not been validated on all supported Unix desktops and is not a claim of feature parity with the upstream service. Prefer ordinary proxy mode until the platform-specific TUN flow has been validated. Data created by a root launch can require restoring ownership before a later ordinary-user launch; the application does not recursively change ownership itself.
 

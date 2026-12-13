@@ -180,9 +180,9 @@ func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, provide
 			return nil, fmt.Errorf("%s: %w", groupName, errDuplicateProvider)
 		}
 
-		// TLS probe mode has a fixed fallback. Do not contact the default
+		// Adaptive groups use on-demand validation. Do not contact the default
 		// health-check endpoint unless health checks were requested.
-		if !fallbackOption.DestinationTLSProbe || groupOption.URL != "" || groupOption.Interval != 0 {
+		if !fallbackOption.DestinationAware || groupOption.URL != "" || groupOption.Interval != 0 {
 			if groupOption.URL == "" {
 				groupOption.URL = C.DefaultTestURL
 			}

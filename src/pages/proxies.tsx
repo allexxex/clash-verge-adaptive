@@ -41,7 +41,9 @@ const ProxyPage = () => {
   useEffect(() => {
     if (!location.state?.openAdaptive) return
     setAdaptiveOpen(!adaptive)
-    void navigate('/proxies', { replace: true, state: null })
+    Promise.resolve(navigate('/proxies', { replace: true, state: null })).catch(
+      (error) => showNotice.error(error),
+    )
   }, [adaptive, location.state, navigate, setAdaptiveOpen])
 
   // 从 localStorage 恢复链式代理按钮状态
@@ -185,7 +187,7 @@ const ProxyPage = () => {
                 }
                 onClick={() => {
                   if (adaptive && mode === 'adaptive') return
-                  void onChangeMode(mode)
+                  onChangeMode(mode).catch((error) => showNotice.error(error))
                 }}
                 sx={{ textTransform: 'capitalize', whiteSpace: 'nowrap' }}
               >

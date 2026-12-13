@@ -4,6 +4,7 @@ use serde_yaml_ng::{Mapping, Value};
 use sha2::{Digest as _, Sha256};
 
 pub(crate) const KEY: &str = "verge-adaptive";
+pub(crate) const PROFILES_KEY: &str = "verge-adaptive-profiles";
 const GROUP: &str = "VERGE-ADAPTIVE";
 const FIXED: [&str; 4] = ["chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com"];
 
@@ -37,7 +38,7 @@ default-nameserver: [system]
 nameserver: [system]
 "#;
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Selection {
     pub node: String,
@@ -45,23 +46,69 @@ pub(crate) struct Selection {
     pub pin: bool,
     #[serde(default)]
     pub profile: String,
-    #[serde(default)]
+    #[serde(default = "default_persistence")]
     pub persist: bool,
     #[serde(default)]
     pub network: String,
+    #[serde(default)]
+    pub retest_minutes: u32,
+}
+
+const fn default_persistence() -> bool {
+    true
+}
+
+impl Default for Selection {
+    fn default() -> Self {
+        Self {
+            node: String::new(),
+            probe: false,
+            pin: false,
+            profile: String::new(),
+            persist: default_persistence(),
+            network: String::new(),
+            retest_minutes: 0,
+        }
+    }
 }
 
 impl Selection {
     pub fn read(config: &Mapping) -> Result<Self> {
-        let mut value = config
+        let value = config
             .get(KEY)
             .context("Select a node before enabling adaptive mode")?
             .clone();
+        Self::decode(value)
+    }
+
+    fn decode(mut value: Value) -> Result<Self> {
         // Older saved choices also contain the selector they were read from.
         if let Some(legacy) = value.as_mapping_mut() {
             legacy.remove("group");
         }
         Ok(serde_yaml_ng::from_value(value)?)
+    }
+
+    pub fn for_profile(config: &Mapping, profile: &str) -> Result<Self> {
+        let choice = if let Some(saved) = config.get(PROFILES_KEY).and_then(|profiles| profiles.get(profile)) {
+            Self::decode(saved.clone())?
+        } else {
+            Self::read(config)?
+        };
+        ensure!(
+            !profile.is_empty() && choice.profile == profile,
+            "No adaptive settings for this profile"
+        );
+        Ok(choice)
+    }
+
+    pub fn same_routing_policy(&self, previous: &Self) -> bool {
+        let mut previous = previous.clone();
+        previous.retest_minutes = self.retest_minutes;
+        previous.network = previous.network.trim().to_owned();
+        let mut current = self.clone();
+        current.network = current.network.trim().to_owned();
+        current == previous
     }
 
     pub fn patch(&self) -> Result<Mapping> {
@@ -72,6 +119,10 @@ impl Selection {
     }
 
     pub fn validate<'a>(&self, config: &'a Mapping, profile: &str) -> Result<(&'a str, Option<&'static str>)> {
+        ensure!(
+            self.retest_minutes <= 525_600,
+            "Retest interval must be between 0 and 525600 minutes"
+        );
         let network = self.network.trim();
         ensure!(
             network.len() <= 128
@@ -194,9 +245,12 @@ impl Selection {
         group.insert("type".into(), "fallback".into());
         group.insert("hidden".into(), true.into());
         group.insert("destination-aware".into(), true.into());
+        group.insert("destination-retest-minutes".into(), self.retest_minutes.into());
         if let Some(scope) = persistent_scope {
             group.insert("destination-network".into(), scope.into());
             group.insert("destination-network-auto".into(), true.into());
+        } else {
+            group.insert("destination-memory-network-auto".into(), true.into());
         }
         if tls {
             group.insert("destination-tls-probe".into(), true.into());
@@ -220,6 +274,54 @@ impl Selection {
     }
 }
 
+pub(crate) fn remember_profile(config: &mut Mapping, patch: &Mapping) {
+    let Ok(next) = Selection::read(patch) else { return };
+    if next.profile.is_empty() {
+        return;
+    }
+    let previous = Selection::read(config).ok();
+    let mut profiles = config
+        .get(PROFILES_KEY)
+        .and_then(Value::as_mapping)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(previous) = previous
+        && !previous.profile.is_empty()
+        && !profiles.contains_key(previous.profile.as_str())
+        && let Some(saved) = config.get(KEY)
+    {
+        profiles.insert(previous.profile.into(), saved.clone());
+    }
+    if let Some(saved) = patch.get(KEY) {
+        profiles.insert(next.profile.into(), saved.clone());
+    }
+    config.insert(PROFILES_KEY.into(), profiles.into());
+}
+
+pub(crate) fn remove_internal_settings(config: &mut Mapping) {
+    config.remove(KEY);
+    config.remove(PROFILES_KEY);
+}
+
+pub(crate) fn update_runtime_retest(config: &mut Mapping, minutes: u32) -> Result<()> {
+    ensure!(minutes <= 525_600, "Invalid adaptive retest interval");
+    let groups = config
+        .get_mut("proxy-groups")
+        .and_then(Value::as_sequence_mut)
+        .context("Adaptive runtime group unavailable")?;
+    let group = groups
+        .iter_mut()
+        .find(|group| group.get("name").and_then(Value::as_str) == Some(GROUP))
+        .and_then(Value::as_mapping_mut)
+        .context("Adaptive runtime group unavailable")?;
+    ensure!(
+        group.get("destination-aware").and_then(Value::as_bool) == Some(true),
+        "Adaptive group is inactive"
+    );
+    group.insert("destination-retest-minutes".into(), minutes.into());
+    Ok(())
+}
+
 // Apply only after all profile edits and scripts. The original profile stays intact.
 pub(crate) fn apply(config: &mut Mapping, selection: &Selection, profile: &str, use_local_dns: bool) -> Result<()> {
     config.insert("mode".into(), "rule".into());
@@ -233,6 +335,7 @@ pub(crate) fn apply(config: &mut Mapping, selection: &Selection, profile: &str, 
         "hosts",
         "sniffer",
         KEY,
+        PROFILES_KEY,
     ] {
         config.remove(field);
     }
@@ -294,15 +397,103 @@ dns: {enable: true}
     }
 
     #[test]
-    fn legacy_settings_do_not_enable_persistence() -> Result<()> {
+    fn adaptive_learning_defaults_to_persistent_without_scheduled_retest() -> Result<()> {
         let saved = serde_yaml_ng::from_str("verge-adaptive: {node: SG, profile: one, probe: true, pin: true}")?;
         let selection = Selection::read(&saved)?;
-        assert!(!selection.persist);
+        assert!(selection.persist);
+        assert!(Selection::default().persist);
+        assert_eq!(selection.retest_minutes, 0);
         assert!(selection.network.is_empty());
         let (mut config, _) = fixture()?;
         apply(&mut config, &selection, "one", false)?;
-        assert!(config["proxy-groups"][1].get("destination-network").is_none());
-        assert!(config["proxy-groups"][1].get("destination-network-auto").is_none());
+        assert_eq!(config["proxy-groups"][1]["destination-network-auto"], true);
+        assert!(
+            config["proxy-groups"][1]
+                .get("destination-memory-network-auto")
+                .is_none()
+        );
+        assert_eq!(config["proxy-groups"][1]["destination-retest-minutes"], 0);
+        Ok(())
+    }
+
+    #[test]
+    fn explicitly_disabled_persistence_survives_roundtrip() -> Result<()> {
+        for (interval, expected) in [("", 0), (", retest_minutes: 1440", 1440)] {
+            let saved = serde_yaml_ng::from_str(&format!(
+                "verge-adaptive: {{node: SG, profile: one, probe: true, pin: true, persist: false{interval}}}"
+            ))?;
+            let selection = Selection::read(&Selection::read(&saved)?.patch()?)?;
+            assert!(!selection.persist);
+            assert_eq!(selection.retest_minutes, expected);
+            let (mut config, _) = fixture()?;
+            apply(&mut config, &selection, "one", false)?;
+            assert!(config["proxy-groups"][1].get("destination-network").is_none());
+            assert!(config["proxy-groups"][1].get("destination-network-auto").is_none());
+            assert_eq!(config["proxy-groups"][1]["destination-memory-network-auto"], true);
+            assert_eq!(config["proxy-groups"][1]["destination-retest-minutes"], expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn retest_settings_survive_roundtrip_without_changing_network_scope() -> Result<()> {
+        let (config, mut selection) = fixture()?;
+        let mut scope = None;
+        for minutes in [0, 1, 60, 525_600] {
+            selection.retest_minutes = minutes;
+            let restored = Selection::read(&selection.patch()?)?;
+            assert_eq!(restored.retest_minutes, minutes);
+            let mut runtime = config.clone();
+            apply(&mut runtime, &restored, "one", false)?;
+            let group = &runtime["proxy-groups"][1];
+            assert_eq!(group["destination-retest-minutes"], minutes);
+            if let Some(previous) = &scope {
+                assert_eq!(&group["destination-network"], previous);
+            } else {
+                scope = Some(group["destination-network"].clone());
+            }
+        }
+        for minutes in [525_601, u32::MAX] {
+            selection.retest_minutes = minutes;
+            assert!(selection.validate(&config, "one").is_err());
+        }
+        for invalid in ["-1", "1.5", "4294967296"] {
+            let saved = serde_yaml_ng::from_str(&format!(
+                "verge-adaptive: {{node: SG, profile: one, probe: true, pin: true, retest_minutes: {invalid}}}"
+            ))?;
+            assert!(Selection::read(&saved).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_retest_patch_keeps_the_existing_route_configuration() -> Result<()> {
+        let (mut config, selection) = fixture()?;
+        apply(&mut config, &selection, "one", false)?;
+        let previous = config.clone();
+        super::update_runtime_retest(&mut config, 60)?;
+        assert_eq!(config["proxy-groups"][1]["destination-retest-minutes"], 60);
+        super::update_runtime_retest(&mut config, 0)?;
+        assert_eq!(config, previous);
+        assert!(super::update_runtime_retest(&mut Mapping::new(), 60).is_err());
+        assert!(super::update_runtime_retest(&mut config, 525_601).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn unconfigured_adaptive_profile_cannot_inherit_another_profiles_route() -> Result<()> {
+        let (_, saved_choice) = fixture()?;
+        let patch = saved_choice.patch()?;
+        let mut saved = patch.clone();
+        super::remember_profile(&mut saved, &patch);
+        assert!(Selection::for_profile(&saved, "new-profile").is_err());
+        let unavailable = Selection::for_profile(&saved, "new-profile").unwrap_or_default();
+        let mut runtime = serde_yaml_ng::from_str("proxies: [{name: Other, type: socks5}]\nrules: ['MATCH,Other']")?;
+        assert!(apply(&mut runtime, &unavailable, "new-profile", false).is_err());
+        assert_eq!(runtime["rules"], serde_yaml_ng::from_str::<Value>("['MATCH,REJECT']")?);
+        assert!(!runtime.contains_key("proxy-groups"));
+        assert!(!runtime.contains_key(KEY));
+        assert!(!runtime.contains_key(super::PROFILES_KEY));
         Ok(())
     }
 

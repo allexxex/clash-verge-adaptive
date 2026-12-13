@@ -63,6 +63,9 @@ export const validAdaptiveNetwork = (network: string) =>
   new TextEncoder().encode(network.trim()).length <= 128 &&
   !/[,\p{Cc}\p{Zl}\p{Zp}]/u.test(network.trim())
 
+export const validAdaptiveRetestMinutes = (minutes: number) =>
+  Number.isInteger(minutes) && minutes >= 0 && minutes <= 525600
+
 const selectedDefinition = (proxies: unknown, name: string) => {
   if (!Array.isArray(proxies)) return
   const matches = (proxies as Record<string, unknown>[]).filter(
@@ -77,6 +80,12 @@ export const probeCapability = (protocol?: string) => {
   if (protocol === 'Vless') return 'destination-vless-tls'
   return undefined
 }
+
+export const adaptiveProbeConsent = (
+  node: string,
+  protocol: string | undefined,
+  saved?: { node: string; probe: boolean },
+) => (saved?.node === node ? saved.probe : Boolean(probeCapability(protocol)))
 
 const capabilitiesOf = (version: unknown) => {
   if (!version || typeof version !== 'object' || !('capabilities' in version)) {
@@ -146,7 +155,10 @@ function checkNode(
     return { ...result, issue: 'chained' }
   }
   const capabilities = capabilitiesOf(options.version)
-  if (!capabilities.includes('destination-aware')) {
+  if (
+    !capabilities.includes('destination-aware') ||
+    !capabilities.includes('destination-persistence-v4')
+  ) {
     return { ...result, issue: 'incompatibleCore' }
   }
   if (requiredProbe) {
@@ -274,6 +286,7 @@ export const buildAdaptiveTestConfig = (
         name: ADAPTIVE_TEST_GROUP,
         type: 'fallback',
         'destination-aware': true,
+        'destination-memory-network-auto': true,
         ...(probe && { 'destination-tls-probe': true }),
         proxies: probe ? [node, 'DIRECT'] : ['DIRECT', node],
       },

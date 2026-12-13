@@ -11,7 +11,7 @@ use crate::{
         tray,
     },
 };
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use clash_verge_draft::DraftTransaction;
 use clash_verge_logging::{Type, logging_error};
 use serde_yaml_ng::Mapping;
@@ -50,6 +50,18 @@ async fn ensure_effect(
         }
         Effect::ClashConfig => {
             manager.update_config_in_patch(update).await?;
+        }
+        Effect::AdaptiveRetest => {
+            let choice = crate::enhance::adaptive::Selection::read(&Config::clash().await.latest_arc().0)?;
+            let runtime = Config::runtime().await;
+            let mut config = runtime
+                .latest_arc()
+                .config
+                .clone()
+                .context("Runtime config unavailable")?;
+            crate::enhance::adaptive::update_runtime_retest(&mut config, choice.retest_minutes)?;
+            runtime.edit_draft(|draft| draft.config = Some(config));
+            Config::generate_file().await?;
         }
         Effect::Autostart => autostart::update_launch().await?,
         Effect::Language => {
@@ -114,6 +126,16 @@ pub(super) async fn apply(config_write: &MutexGuard<'_, ()>, patch: Patch<'_>, e
     let clash = Config::clash().await;
     let verge = Config::verge().await;
     let runtime = Config::runtime().await;
+    let retest_transition = if effects.before_commit.contains(&Effect::AdaptiveRetest) {
+        let Patch::Clash(patch) = &patch else {
+            anyhow::bail!("Invalid adaptive retest patch")
+        };
+        let next = crate::enhance::adaptive::Selection::read(patch)?;
+        let previous = crate::enhance::adaptive::Selection::for_profile(&clash.data_arc().0, &next.profile)?;
+        Some((previous.retest_minutes, next.retest_minutes))
+    } else {
+        None
+    };
     let transaction = match patch {
         Patch::Verge { .. } => DraftTransaction::begin(vec![&verge, &runtime])?,
         Patch::Clash(_) => DraftTransaction::begin(vec![&clash, &runtime])?,
@@ -143,6 +165,18 @@ pub(super) async fn apply(config_write: &MutexGuard<'_, ()>, patch: Patch<'_>, e
             Patch::Verge { persist: true, .. } => verge.latest_arc().save_file().await?,
             Patch::Verge { persist: false, .. } => {}
             Patch::Clash(_) => clash.latest_arc().save_config().await?,
+        }
+        if let Some((previous, next)) = retest_transition {
+            let _lifecycle = manager.lifecycle_lock.lock().await;
+            let core = crate::core::handle::Handle::mihomo();
+            if let Err(error) = update_retest_interval(core, next).await {
+                // A lost response may follow an applied request. Restore the old
+                // interval before rolling back the saved configuration.
+                if let Err(rollback) = update_retest_interval(core, previous).await {
+                    return Err(error.context(format!("Could not restore the previous retest interval: {rollback:#}")));
+                }
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -178,6 +212,12 @@ pub(super) async fn apply(config_write: &MutexGuard<'_, ()>, patch: Patch<'_>, e
         }
         Patch::Clash(_) => announce(Refresh::Clash),
     }
+    Ok(())
+}
+
+pub(super) async fn update_retest_interval(core: &tauri_plugin_mihomo::Mihomo, minutes: u32) -> Result<()> {
+    core.patch_base_config(&serde_json::json!({"destination-retest-minutes": minutes}))
+        .await?;
     Ok(())
 }
 

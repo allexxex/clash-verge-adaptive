@@ -16,6 +16,7 @@ import {
   FormControlLabel,
   IconButton,
   InputAdornment,
+  MenuItem,
   Stack,
   Switch,
   TextField,
@@ -38,9 +39,11 @@ import { useProxiesData } from '@/providers/app-data-context'
 import {
   adaptiveExit,
   adaptiveNodes,
+  adaptiveProbeConsent,
   buildAdaptiveTestConfig,
   probeCapability,
   validAdaptiveNetwork,
+  validAdaptiveRetestMinutes,
 } from './adaptive-routing'
 
 interface PickerProps {
@@ -54,6 +57,7 @@ interface PickerProps {
     pin: boolean,
     persist: boolean,
     network: string,
+    retestMinutes: number,
   ) => Promise<void>
 }
 
@@ -71,7 +75,7 @@ function NodeList({
   const runtime = useRuntimeConfig()
   const version = useCoreVersion()
   const active = Boolean(onApply) && mode.data === 'adaptive'
-  const saved = useAdaptiveSelection(active)
+  const saved = useAdaptiveSelection(profile, Boolean(onApply))
   const { proxyView, isProxyViewPending, isProxyViewError } = useProxiesData()
   const [query, setQuery] = useState('')
   const searchInput = useRef<HTMLInputElement>(null)
@@ -92,9 +96,13 @@ function NodeList({
     node: string
     protocol: string
   } | null>(null)
-  const [draftPin, setDraftPin] = useState(true)
-  const [draftPersist, setDraftPersist] = useState(false)
+  const [draftPin, setDraftPin] = useState<boolean>()
+  const [draftPersist, setDraftPersist] = useState<boolean>()
   const [draftNetwork, setDraftNetwork] = useState<string>()
+  const [draftRetestMode, setDraftRetestMode] = useState<
+    'permanent' | 'timed'
+  >()
+  const [draftRetestInput, setDraftRetestInput] = useState<string>()
   const config = runtime.data as Record<string, unknown> | null | undefined
   const nodes = useMemo(
     () => adaptiveNodes(config, proxyView, version.data),
@@ -107,22 +115,44 @@ function NodeList({
       ? saved.data.node
       : undefined
   const current = nodes.find((n) => n.node === exit && !n.issue)
-  const pin = current ? (saved.data?.pin ?? true) : draftPin
-  const persist = current ? (saved.data?.persist ?? false) : draftPersist
-  const network = draftNetwork ?? (current ? saved.data?.network : '') ?? ''
+  const preferences = saved.data?.profile === profile ? saved.data : undefined
+  const preferencesLoaded =
+    !onApply || saved.data === null || preferences !== undefined
+  const pin =
+    (current ? preferences?.pin : (draftPin ?? preferences?.pin)) ?? true
+  const persist =
+    (current ? preferences?.persist : (draftPersist ?? preferences?.persist)) ??
+    true
+  const network = draftNetwork ?? preferences?.network ?? ''
+  const nextNetwork =
+    draftNetwork === undefined ? (preferences?.network ?? '') : network.trim()
   const networkValid = validAdaptiveNetwork(network)
+  const savedRetestMinutes = preferences?.retestMinutes ?? 0
+  const retestMode =
+    draftRetestMode ?? (savedRetestMinutes === 0 ? 'permanent' : 'timed')
+  const retestInput = draftRetestInput ?? String(savedRetestMinutes || 10)
+  const retestMinutes = retestMode === 'permanent' ? 0 : Number(retestInput)
+  const retestValid =
+    retestMode === 'permanent' ||
+    (/^\d+$/.test(retestInput) &&
+      retestMinutes > 0 &&
+      validAdaptiveRetestMinutes(retestMinutes))
+  const settingsValid = networkValid && retestValid
+  const settingsChanged =
+    nextNetwork !== (preferences?.network ?? '') ||
+    retestMinutes !== savedRetestMinutes
   const busy =
     applying ||
     runtime.isFetching ||
     version.isFetching ||
     isProxyViewPending ||
     mode.isPending ||
-    (active && saved.isFetching)
+    (Boolean(onApply) && (!preferencesLoaded || saved.isFetching))
   const failed =
     runtime.error ||
     version.error ||
     isProxyViewError ||
-    (active && saved.error)
+    (Boolean(onApply) && saved.error)
   const needle = query.trim().toLowerCase()
   const matches = (row: Choice) =>
     !needle ||
@@ -144,9 +174,11 @@ function NodeList({
     row: Choice,
     nextPin: boolean,
     nextPersist = persist,
+    probeConsent?: boolean,
   ) => {
-    if (locked || row.issue || !config || !networkValid) return
-    const probe = Boolean(probeCapability(row.protocol))
+    if (locked || row.issue || !config || !settingsValid) return
+    const probe =
+      probeConsent ?? adaptiveProbeConsent(row.node, row.protocol, preferences)
     if (onApply) {
       await onApply(
         profile,
@@ -154,7 +186,8 @@ function NodeList({
         probe,
         nextPin,
         nextPersist,
-        network.trim(),
+        nextNetwork,
+        retestMinutes,
       )
     } else {
       const snapshot = buildAdaptiveTestConfig(config, proxyView, row.node, {
@@ -200,7 +233,13 @@ function NodeList({
       }}
     >
       <Stack spacing={1.5}>
-        {onApply ? (
+        {onApply && !preferencesLoaded ? (
+          !saved.error && (
+            <Alert severity="info" data-adaptive-settings-state="loading">
+              {t('home.components.adaptiveRouting.settingsLoading')}
+            </Alert>
+          )
+        ) : onApply ? (
           <Box
             sx={{
               borderRadius: 2,
@@ -256,7 +295,7 @@ function NodeList({
                 <Switch
                   size="small"
                   checked={pin}
-                  disabled={locked}
+                  disabled={locked || !settingsValid}
                   data-adaptive-action="pin"
                   onChange={(_, checked) => {
                     if (current) void apply(current, checked)
@@ -276,7 +315,7 @@ function NodeList({
                 <Switch
                   size="small"
                   checked={persist}
-                  disabled={locked || !networkValid}
+                  disabled={locked || !settingsValid}
                   data-adaptive-action="persist"
                   onChange={(_, checked) => {
                     if (current) void apply(current, pin, checked)
@@ -289,7 +328,21 @@ function NodeList({
             <Typography variant="body2" color="text.secondary">
               {t('home.components.adaptiveRouting.persistDetails')}
             </Typography>
-            {persist && !current && (
+            {preferences?.persist === false && (
+              <Alert severity="info" sx={{ mt: 1 }}>
+                {t('home.components.adaptiveRouting.persistSavedOff')}
+              </Alert>
+            )}
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+              {t('home.components.adaptiveRouting.proxyFailureDetails')}
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+              {t('home.components.adaptiveRouting.forwardingFailureDetails')}
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+              {t('home.components.adaptiveRouting.replayDetails')}
+            </Typography>
+            {!current && (
               <Alert severity="info" sx={{ mt: 1 }}>
                 {t('home.components.adaptiveRouting.persistDraft')}
               </Alert>
@@ -317,19 +370,80 @@ function NodeList({
                     htmlInput: { 'data-adaptive-action': 'network' },
                   }}
                 />
-                {current && network.trim() !== saved.data?.network && (
+              </Stack>
+            )}
+            <Stack spacing={1} sx={{ mt: 1.5 }}>
+              <TextField
+                select
+                size="small"
+                label={t('home.components.adaptiveRouting.retest')}
+                value={retestMode}
+                disabled={locked}
+                data-adaptive-action="retest-mode"
+                onChange={(event) => {
+                  if (
+                    event.target.value === 'permanent' ||
+                    event.target.value === 'timed'
+                  ) {
+                    setDraftRetestMode(event.target.value)
+                  }
+                }}
+              >
+                <MenuItem value="permanent">
+                  {t('home.components.adaptiveRouting.retestPermanent')}
+                </MenuItem>
+                <MenuItem value="timed">
+                  {t('home.components.adaptiveRouting.retestTimed')}
+                </MenuItem>
+              </TextField>
+              {retestMode === 'timed' && (
+                <TextField
+                  size="small"
+                  type="number"
+                  value={retestInput}
+                  disabled={locked}
+                  error={!retestValid}
+                  label={t('home.components.adaptiveRouting.retestMinutes')}
+                  helperText={t(
+                    retestValid
+                      ? 'home.components.adaptiveRouting.retestExample'
+                      : 'home.components.adaptiveRouting.retestInvalid',
+                  )}
+                  onChange={(event) => setDraftRetestInput(event.target.value)}
+                  slotProps={{
+                    htmlInput: {
+                      min: 1,
+                      max: 525600,
+                      step: 1,
+                      'data-adaptive-action': 'retest-minutes',
+                    },
+                  }}
+                />
+              )}
+              <Typography variant="body2" color="text.secondary">
+                {t(
+                  retestMode === 'permanent'
+                    ? 'home.components.adaptiveRouting.retestPermanentDetails'
+                    : 'home.components.adaptiveRouting.retestTimedDetails',
+                )}
+              </Typography>
+              {current && settingsChanged && (
+                <>
+                  <Typography variant="caption" color="text.secondary">
+                    {t('home.components.adaptiveRouting.settingsDraft')}
+                  </Typography>
                   <Button
                     variant="outlined"
-                    disabled={locked || !networkValid}
-                    data-adaptive-action="save-network"
+                    disabled={locked || !settingsValid}
+                    data-adaptive-action="save-settings"
                     onClick={() => void apply(current, pin)}
                     sx={{ alignSelf: 'flex-start' }}
                   >
-                    {t('home.components.adaptiveRouting.saveNetwork')}
+                    {t('home.components.adaptiveRouting.saveSettings')}
                   </Button>
-                )}
-              </Stack>
-            )}
+                </>
+              )}
+            </Stack>
           </Box>
         ) : (
           <Alert severity="info">
@@ -445,7 +559,7 @@ function NodeList({
                   ref={selected ? selectedButton : undefined}
                   data-adaptive-node={row.node}
                   aria-pressed={selected}
-                  disabled={locked || !networkValid}
+                  disabled={locked || !settingsValid}
                   title={row.node}
                   onClick={() => choose(row)}
                   sx={{
@@ -580,11 +694,11 @@ function NodeList({
           <Button
             data-adaptive-action={onApply ? 'enable' : 'export'}
             variant="contained"
-            disabled={locked || !pending || !networkValid}
+            disabled={locked || !pending || !settingsValid}
             onClick={() => {
               if (!pending) return
               setConfirm(null)
-              void apply(pending, pin)
+              void apply(pending, pin, persist, true)
             }}
           >
             {!onApply

@@ -7,12 +7,45 @@ import {
   ADAPTIVE_TEST_GROUP,
   adaptiveExit,
   adaptiveNodes,
+  adaptiveProbeConsent,
   buildAdaptiveTestConfig,
   getAdaptiveCandidate,
   validAdaptiveNetwork,
+  validAdaptiveRetestMinutes,
 } from './adaptive-routing'
 
-const basic = { version: { capabilities: ['destination-aware'] } }
+const basic = {
+  version: {
+    capabilities: ['destination-persistence-v4', 'destination-aware'],
+  },
+}
+
+describe('adaptive comparison intervals', () => {
+  it('keeps the saved probe flag for settings-only updates and derives it for a new node', () => {
+    const legacy = { node: 'selected', probe: true }
+    expect(adaptiveProbeConsent('selected', 'Http', legacy)).toBe(true)
+    expect(adaptiveProbeConsent('other-http', 'Http', legacy)).toBe(false)
+    expect(adaptiveProbeConsent('other-vless', 'Vless', legacy)).toBe(true)
+    expect(
+      adaptiveProbeConsent('selected', 'Vless', {
+        node: 'selected',
+        probe: false,
+      }),
+    ).toBe(false)
+  })
+
+  it('accepts permanent learning and whole-minute intervals within the limit', () => {
+    for (const minutes of [0, 1, 10, 525600]) {
+      expect(validAdaptiveRetestMinutes(minutes)).toBe(true)
+    }
+  })
+
+  it('rejects negative, fractional, nonfinite and oversized intervals', () => {
+    for (const minutes of [-1, 0.5, 10.1, 525601, NaN, Infinity]) {
+      expect(validAdaptiveRetestMinutes(minutes)).toBe(false)
+    }
+  })
+})
 
 describe('adaptive network labels', () => {
   it('accepts automatic mode, trims padding and counts UTF-8 bytes', () => {
@@ -35,7 +68,13 @@ describe('adaptive network labels', () => {
   })
 })
 const advanced = {
-  version: { capabilities: ['destination-aware', 'destination-vless-tls'] },
+  version: {
+    capabilities: [
+      'destination-persistence-v4',
+      'destination-aware',
+      'destination-vless-tls',
+    ],
+  },
 }
 
 const expectedRules = [
@@ -143,6 +182,33 @@ describe('live adaptive exit', () => {
 })
 
 describe('adaptive test configuration', () => {
+  it('does not export saved desktop learning preferences into the core configuration', () => {
+    const { runtime, view } = fixture()
+    const result = buildAdaptiveTestConfig(
+      {
+        ...runtime,
+        'verge-adaptive': {
+          profile: 'profile',
+          node: 'selected',
+          persist: false,
+          retest_minutes: 10,
+        },
+      },
+      view,
+      'selected',
+      basic,
+    )
+    expect(result).not.toHaveProperty('verge-adaptive')
+    expect(result['proxy-groups']).toEqual([
+      expect.objectContaining({
+        'destination-memory-network-auto': true,
+      }),
+    ])
+    expect(
+      (result['proxy-groups'] as Record<string, unknown>[])[0],
+    ).not.toHaveProperty('destination-network-auto')
+  })
+
   it('isolates the selected leaf and rules without modifying the profile', () => {
     const { runtime, view } = fixture()
     const original = structuredClone(runtime)
@@ -154,6 +220,7 @@ describe('adaptive test configuration', () => {
         name: ADAPTIVE_TEST_GROUP,
         type: 'fallback',
         'destination-aware': true,
+        'destination-memory-network-auto': true,
         proxies: ['DIRECT', 'selected'],
       },
     ])
@@ -209,7 +276,12 @@ describe('adaptive test configuration', () => {
 
   it('rejects absent or incompatible core capabilities', () => {
     const { runtime, view } = fixture()
-    for (const version of [undefined, { capabilities: 'destination-aware' }]) {
+    for (const version of [
+      undefined,
+      { capabilities: 'destination-aware' },
+      { capabilities: ['destination-aware'] },
+      { capabilities: ['destination-aware', 'destination-persistence-v3'] },
+    ]) {
       expect(() =>
         buildAdaptiveTestConfig(runtime, view, 'selected', { version }),
       ).toThrow('incompatibleCore')
@@ -236,6 +308,7 @@ describe('adaptive test configuration', () => {
       name: ADAPTIVE_TEST_GROUP,
       type: 'fallback',
       'destination-aware': true,
+      'destination-memory-network-auto': true,
       'destination-tls-probe': true,
       proxies: ['selected', 'DIRECT'],
     })
@@ -275,7 +348,11 @@ describe('adaptive test configuration', () => {
         'ws-opts': { path: '/fixture', headers: { Host: 'edge.lab.test' } },
       })
       const version = {
-        capabilities: ['destination-aware', 'destination-vmess-tls'],
+        capabilities: [
+          'destination-persistence-v4',
+          'destination-aware',
+          'destination-vmess-tls',
+        ],
       }
       expect(
         getAdaptiveCandidate(runtime, view, 'selected', advanced).issue,
@@ -296,6 +373,7 @@ describe('adaptive test configuration', () => {
           name: ADAPTIVE_TEST_GROUP,
           type: 'fallback',
           'destination-aware': true,
+          'destination-memory-network-auto': true,
           'destination-tls-probe': true,
           proxies: ['selected', 'DIRECT'],
         },
@@ -309,7 +387,11 @@ describe('adaptive test configuration', () => {
     view.records.selected.type = 'Vmess'
     runtime.proxies[0].type = 'vmess'
     const version = {
-      capabilities: ['destination-aware', 'destination-vmess-tls'],
+      capabilities: [
+        'destination-persistence-v4',
+        'destination-aware',
+        'destination-vmess-tls',
+      ],
     }
     const options = { version, allowTlsProbe: true }
     for (const network of ['grpc', 'h2', 'kcp', 'http', false]) {
@@ -353,7 +435,11 @@ describe('adaptive test configuration', () => {
     view.records.selected.type = 'Hysteria2'
     runtime.proxies[0].type = 'hysteria2'
     const version = {
-      capabilities: ['destination-aware', 'destination-hysteria2-tls'],
+      capabilities: [
+        'destination-persistence-v4',
+        'destination-aware',
+        'destination-hysteria2-tls',
+      ],
     }
     expect(
       getAdaptiveCandidate(runtime, view, 'selected', advanced).issue,
@@ -372,6 +458,7 @@ describe('adaptive test configuration', () => {
         name: ADAPTIVE_TEST_GROUP,
         type: 'fallback',
         'destination-aware': true,
+        'destination-memory-network-auto': true,
         'destination-tls-probe': true,
         proxies: ['selected', 'DIRECT'],
       },

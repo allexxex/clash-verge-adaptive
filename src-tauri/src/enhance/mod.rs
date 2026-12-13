@@ -81,11 +81,11 @@ async fn get_config_values(profile_uid: &str) -> ConfigValues {
     let mut clash_config = clash_arc.0.clone();
     let adaptive = if clash_arc.get_mode().as_deref() == Some("adaptive") {
         clash_config.insert("mode".into(), "rule".into());
-        Some(adaptive::Selection::read(&clash_config).unwrap_or_default())
+        Some(adaptive::Selection::for_profile(&clash_config, profile_uid).unwrap_or_default())
     } else {
         None
     };
-    clash_config.remove(adaptive::KEY);
+    adaptive::remove_internal_settings(&mut clash_config);
     drop(clash_arc);
     drop(clash);
 
@@ -281,6 +281,7 @@ pub async fn render_runtime_config(
     )
     .await;
     notify_discarded_keys(discarded_keys);
+    adaptive::remove_internal_settings(&mut config);
     if let Some(selection) = settings.adaptive {
         if let Err(error) = adaptive::apply(&mut config, &selection, profile_uid, dns_override.enabled) {
             clash_verge_logging::logging!(

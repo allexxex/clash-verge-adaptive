@@ -87,11 +87,11 @@ export const useClashMode = (shouldFetch: boolean = true) => {
   })
 }
 
-export const useAdaptiveSelection = (enabled: boolean) =>
+export const useAdaptiveSelection = (profile: string, enabled: boolean) =>
   useQuery({
-    queryKey: ['getAdaptiveSelection'],
-    queryFn: getAdaptiveSelection,
-    enabled,
+    queryKey: ['getAdaptiveSelection', profile],
+    queryFn: () => getAdaptiveSelection(profile),
+    enabled: enabled && Boolean(profile),
   })
 
 export const useCoreVersion = () =>

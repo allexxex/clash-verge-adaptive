@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 
+	bridgeweb "github.com/metacubex/mihomo/cmd/subscription-bridge"
 	"github.com/metacubex/mihomo/common/cmd"
 	"github.com/metacubex/mihomo/component/age"
 	"github.com/metacubex/mihomo/component/generator"
@@ -235,6 +236,11 @@ func main() {
 	}
 
 	defer executor.Shutdown()
+	if closeFeed, err := bridgeweb.Start(); err == nil {
+		defer closeFeed()
+	} else {
+		log.Warnln("Rule publisher unavailable. Check its ports, file ownership and protected state.")
+	}
 
 	termSign := make(chan os.Signal, 1)
 	hupSign := make(chan os.Signal, 1)

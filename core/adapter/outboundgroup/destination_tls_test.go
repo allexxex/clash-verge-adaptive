@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/metacubex/mihomo/adapter/outbound"
 	"github.com/metacubex/mihomo/adapter/provider"
@@ -178,7 +179,27 @@ func testDestinationTLSProbe(t *testing.T, kind C.AdapterType) {
 	if c, why := f.DialDestinationWithDecision(ctx, m); c != nil || why != "fallback" || f.Now() != leaf.Name() {
 		t.Fatalf("invalid certificate selected a route: %s", why)
 	}
+	if direct.calls.Load() != 0 {
+		t.Fatal("direct contacted without a working TLS node")
+	}
 	m.Host = "example.com"
+	// The leaf can open a stream but cannot forward a TLS handshake.
+	leaf.dial = func(context.Context, *C.Metadata) (C.Conn, error) { return destinationTestConn(leaf), nil }
+	if c, why := f.DialDestinationWithDecision(ctx, m); c != nil || why != "fallback" || direct.calls.Load() != 0 {
+		t.Fatal("empty stream permitted a direct probe", why)
+	}
+	key := destinationKey{host: m.Host, port: m.DstPort}
+	if p, _ := f.destination.preference(key); p.choice != "" {
+		t.Fatal("unverified TLS leaf learned a route")
+	}
+	leaf.dial = func(ctx context.Context, m *C.Metadata) (C.Conn, error) {
+		time.Sleep(55 * time.Millisecond)
+		c, err := (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+		if err != nil {
+			return nil, err
+		}
+		return outbound.NewConn(c, leaf), nil
+	}
 	before := direct.calls.Load()
 	for i, want := range []string{"tls-probe", "cache"} {
 		c, why := f.DialDestinationWithDecision(ctx, m)

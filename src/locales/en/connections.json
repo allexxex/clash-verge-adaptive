@@ -7,7 +7,7 @@
       "race": "TCP race",
       "cache": "Cached route",
       "disk-cache": "Restored learned route",
-      "correction": "Route corrected after failure",
+      "correction": "Route changed after revalidation",
       "fallback": "Fallback",
       "ipOnly": "IP fallback (no hostname)",
       "manual": "Manual override",

@@ -65,11 +65,8 @@ pub async fn get_adaptive_selection() -> Option<(std::string::String, std::strin
     if saved.get_mode().as_deref() != Some("adaptive") {
         return None;
     }
-    let choice = crate::enhance::adaptive::Selection::read(&saved.0).ok()?;
     let active = Config::profiles().await.data_arc();
-    if active.current.as_ref()?.as_str() != choice.profile {
-        return None;
-    }
+    let choice = crate::enhance::adaptive::Selection::for_profile(&saved.0, active.current.as_ref()?.as_str()).ok()?;
     Some((choice.profile, choice.node, choice.pin))
 }
 
@@ -86,12 +83,52 @@ pub async fn get_adaptive_preferences() -> Option<(
     if saved.get_mode().as_deref() != Some("adaptive") {
         return None;
     }
-    let choice = crate::enhance::adaptive::Selection::read(&saved.0).ok()?;
     let active = Config::profiles().await.data_arc();
-    if active.current.as_ref()?.as_str() != choice.profile {
-        return None;
-    }
+    let choice = crate::enhance::adaptive::Selection::for_profile(&saved.0, active.current.as_ref()?.as_str()).ok()?;
     Some((choice.profile, choice.node, choice.pin, choice.persist, choice.network))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_adaptive_learning_preferences() -> Option<(
+    std::string::String,
+    std::string::String,
+    bool,
+    bool,
+    std::string::String,
+    u32,
+)> {
+    let active = Config::profiles().await.data_arc();
+    get_adaptive_profile_preferences(active.current.as_ref()?.as_str().to_owned())
+        .await
+        .map(|(profile, node, pin, persist, network, retest, _)| (profile, node, pin, persist, network, retest))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_adaptive_profile_preferences(
+    profile: std::string::String,
+) -> Option<(
+    std::string::String,
+    std::string::String,
+    bool,
+    bool,
+    std::string::String,
+    u32,
+    bool,
+)> {
+    Config::profiles().await.data_arc().get_item(&profile).ok()?;
+    let saved = Config::clash().await.data_arc();
+    let choice = crate::enhance::adaptive::Selection::for_profile(&saved.0, &profile).ok()?;
+    Some((
+        choice.profile,
+        choice.node,
+        choice.pin,
+        choice.persist,
+        choice.network,
+        choice.retest_minutes,
+        choice.probe,
+    ))
 }
 
 #[tauri::command]

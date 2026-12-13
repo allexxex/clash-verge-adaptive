@@ -29,32 +29,59 @@ HTTP CONNECT and SOCKS5 outbounds. TCP Fast Open, multiplexed outbounds and
 precedence. UDP, explicit rules, nested groups, internal connections, Global
 mode and Direct mode continue through the ordinary routing and dial paths.
 
-On the first connection to a domain and port, Mihomo attempts both candidate
-dials and uses the first completed TCP dial or proxy handshake. Losing
-connections are canceled and closed. The selected connection alone receives
-the client's bytes. Both configured candidates can see the attempted
-destination. Include `DIRECT` only where direct attempts are acceptable.
-This signal measures connection setup and has no application-layer health
-or throughput signal.
+For a group with DIRECT and one user-selected node, a cold comparison or
+overdue proxy preference first opens an empty target tunnel through the
+selected node. A successful CONNECT response or SOCKS reply alone never
+permits a direct socket. HTTP and SOCKS5 require proof of forwarding via
+certificate-verified TLS to `www.gstatic.com:443` through that same node.
+TLS-probe transports validate a certificate at the actual destination.
+Only then can the comparison attempt both paths. Empty setup streams close
+before application delivery. The selected connection alone carries client
+bytes. A successful direct comparison can expose the source address and
+destination to the direct path. Keep sensitive domains on explicit rules.
 
-Each group keeps up to 1,024 preferences in memory. A working choice lasts
-ten minutes. A dial failure can move the preference to the other path. The
-first request after expiration can compare both paths again. Adaptive
-attempts share a one-second budget within the ordinary TCP dial timeout.
-If adaptive selection yields no connection, Mihomo uses ordinary fallback.
-At most eight cold races can be in flight per group.
+A proxy transport failure, rejected authentication or an unknown error cannot
+authorize DIRECT. A target-specific 502/504, selected SOCKS destination
+errors or a failed destination TLS handshake require independent proof.
+Only a verified TLS handshake completed during this attempt in the same
+network and node scope may be shared. Checks for the fixed host are
+serialized, take up to 650 ms within the one-second budget and back off
+for two seconds after a failed check. They carry no HTTP request or history.
+Old success, subscription dates and a listening proxy port are insufficient.
+Network changes and concurrent node faults invalidate pending corrections.
 
-Set `destination-network` on the group to retain preferences across restarts.
-Use a different label in each network profile, such as `home` and `office`.
-Select the profile that matches the current network. Omitting both the
-label and automatic detection keeps preferences in memory. Mihomo scopes persisted choices to the label,
-group and configured candidate names, types and endpoints. The local cache
-holds up to 4,096 records across all profiles. Saved choices expire after
-24 hours. A restored choice is used for at most ten minutes before the paths
-are compared again. A record contains a destination
-digest, an expiration and a candidate index. Expired records are ignored
-on lookup and removed during subsequent writes. The in-memory selector
-continues to work when the cache is unavailable or its write queue is full.
+If validation fails, the request can still use the selected proxy, or fail.
+A working previously verified direct route remains usable. At most eight
+comparison preflights and eight races per group can run at once. Queue
+pressure falls back to the selected node or an existing direct preference.
+An application error or TLS failure after handing a stream to the client
+is outside this connection-level decision. The core never replays that
+payload. Setup success does not establish throughput or application health.
+
+The memory cache holds 1,024 preferences per group. Set
+`destination-network` or `destination-network-auto` for local persistence.
+Use `destination-memory-network-auto: true` alone to separate networks in
+memory only. The full digest includes the scope, group, candidate names,
+types and endpoints, destination hostname and port. The v2 bucket stores
+a choice and last comparison time without expiration. Valid, unexpired
+RC.2 records migrate transactionally. For one-node plus DIRECT groups,
+new keys use a verified-forwarding namespace. Legacy proxy choices remain
+usable. A legacy direct choice from RC.2 or RC.3-local.1 is treated as
+unverified and must be relearned on access. No history sweep is needed.
+Previously expired or overwritten records cannot be restored. The disk index has no configured row limit.
+Disk usage grows with destinations and scopes. Evicting a RAM entry does
+not remove its disk record. Write coalescing is bounded to 8,192 queued
+digests and does not block routing on a slow writer. Sync reports overflow.
+
+`destination-retest-minutes` defaults to 0 (no scheduled comparisons).
+Values from 1 to 525600 make the next new connection after the interval
+eligible for a fresh comparison. Successful comparisons update the timestamp
+even if the winner stays the same. Reuse and failed retests do not. No
+background task walks the destination history. A v4 desktop can PATCH
+`/configs` with just `{"destination-retest-minutes":10}` to change the
+active `VERGE-ADAPTIVE` group atomically. This does not touch listeners,
+TUN, running connections, or other groups. The desktop persists its own
+per-profile settings and supplies them at the next startup.
 
 Set `destination-network-auto: true` to add a local network fingerprint to
 both memory and disk keys. The fingerprint uses IPv4 default gateways,
@@ -69,8 +96,7 @@ are cached for two seconds. A dial can wait up to 35 ms for a shared refresh.
 If the query has not completed, or no valid identity is available, that
 connection neither reads nor writes a preference. A transition can take
 a few seconds to be observed.
-An in-flight result always belongs to the network observed when its dial
-started. IPv6-only networks and routes without a usable gateway MAC do not
+In-flight changes of network identity invalidate corrections. IPv6-only networks and routes without a usable gateway MAC do not
 persist preferences. Different logical networks with identical gateway and
 interface identities need distinct labels.
 
@@ -136,8 +162,9 @@ rules:
 
 Use this only where both paths may see the destination and where probing
 TLS on port 443 is appropriate. On a cold TCP connection to a qualified
-domain on port 443, each candidate attempts a separate TLS handshake with
-destination name and certificate verification. The first verified path
+domain on port 443, a verified proxy preflight precedes the comparison.
+Each candidate then attempts a separate TLS handshake with destination
+name and certificate verification. The first verified path
 gets a fresh connection for the client. No client payload enters either
 probe. A cached choice skips probing, so a subsequent application-level
 failure cannot trigger a replay or an immediate change of route. The

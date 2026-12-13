@@ -15,13 +15,15 @@ import (
 )
 
 type FallbackOption struct {
-	DestinationAware       bool     `group:"destination-aware,omitempty"`
-	DestinationTLSProbe    bool     `group:"destination-tls-probe,omitempty"`
-	DestinationNetwork     string   `group:"destination-network,omitempty"`
-	DestinationNetworkAuto bool     `group:"destination-network-auto,omitempty"`
-	DestinationLocality    bool     `group:"destination-locality,omitempty"`
-	DestinationCDNSuffixes []string `group:"destination-cdn-suffixes,omitempty"`
-	DestinationCDNASNs     []uint32 `group:"destination-cdn-asns,omitempty"`
+	DestinationRetestMinutes     int      `group:"destination-retest-minutes,omitempty"`
+	DestinationMemoryNetworkAuto bool     `group:"destination-memory-network-auto,omitempty"`
+	DestinationAware             bool     `group:"destination-aware,omitempty"`
+	DestinationTLSProbe          bool     `group:"destination-tls-probe,omitempty"`
+	DestinationNetwork           string   `group:"destination-network,omitempty"`
+	DestinationNetworkAuto       bool     `group:"destination-network-auto,omitempty"`
+	DestinationLocality          bool     `group:"destination-locality,omitempty"`
+	DestinationCDNSuffixes       []string `group:"destination-cdn-suffixes,omitempty"`
+	DestinationCDNASNs           []uint32 `group:"destination-cdn-asns,omitempty"`
 }
 
 type Fallback struct {
@@ -31,6 +33,16 @@ type Fallback struct {
 	selected       atomic.TypedValue[string]
 	expectedStatus string
 	destination    *destinationFallback
+}
+
+// SetDestinationRetestMinutes only affects new dials. No group reload or
+// connection teardown is necessary for a cadence change.
+func (f *Fallback) SetDestinationRetestMinutes(minutes int) bool {
+	if f.destination == nil || minutes < 0 || minutes > 525600 {
+		return false
+	}
+	f.destination.retest.Store(int64(time.Duration(minutes) * time.Minute))
+	return true
 }
 
 func (f *Fallback) Now() string {
@@ -51,6 +63,13 @@ func (f *Fallback) DialContext(ctx context.Context, metadata *C.Metadata) (C.Con
 	if err == nil {
 		c.AppendToChains(f)
 	} else {
+		if d := f.destination; d != nil && d.node != nil && proxy.Type() != C.Direct {
+			// The ordinary retry path can observe an outage while a comparison is running.
+			d.update.Lock()
+			d.epoch++
+			d.verifiedAt = time.Time{}
+			d.update.Unlock()
+		}
 		f.onDialFailed(proxy.Type(), err, f.healthCheck)
 	}
 
@@ -99,7 +118,7 @@ func (f *Fallback) MarshalJSON() ([]byte, error) {
 	for _, proxy := range f.GetProxies(false) {
 		all = append(all, proxy.Name())
 	}
-	return json.Marshal(map[string]any{
+	view := map[string]any{
 		"type":           f.Type().String(),
 		"now":            f.Now(),
 		"all":            all,
@@ -109,7 +128,11 @@ func (f *Fallback) MarshalJSON() ([]byte, error) {
 		"hidden":         f.Hidden(),
 		"icon":           f.Icon(),
 		"emptyFallback":  f.EmptyFallback().Name(),
-	})
+	}
+	if d := f.destination; d != nil {
+		view["destinationRetestMinutes"] = d.retest.Load() / int64(time.Minute)
+	}
+	return json.Marshal(view)
 }
 
 // Unwrap implements C.ProxyAdapter
@@ -121,12 +144,14 @@ func (f *Fallback) Unwrap(metadata *C.Metadata, touch bool) C.Proxy {
 func (f *Fallback) findAliveProxy(touch bool) C.Proxy {
 	proxies := f.GetProxies(touch)
 	selected := f.selected.Load()
-	if f.destination != nil && f.destination.tlsProbe {
-		// Health checks do not authorize DIRECT for a failed or ineligible probe.
-		if selected == proxies[1].Name() {
-			return proxies[1]
+	if d := f.destination; d != nil && d.node != nil {
+		// The ordinary tunnel retry path must never turn a failed node into DIRECT.
+		for _, p := range d.proxies {
+			if selected == p.Name() {
+				return p
+			}
 		}
-		return proxies[0]
+		return d.node
 	}
 	for _, proxy := range proxies {
 		if selected == "" {
@@ -212,21 +237,26 @@ func NewFallback(option GroupCommonOption, fallbackOption FallbackOption, emptyF
 		expectedStatus: option.ExpectedStatus,
 	}
 	if fallbackOption.DestinationAware {
+		if fallbackOption.DestinationRetestMinutes < 0 || fallbackOption.DestinationRetestMinutes > 525600 {
+			return nil, errors.New("destination-retest-minutes must be between 0 and 525600")
+		}
 		proxies := f.GetProxies(false)
 		if destinationCandidates(proxies, fallbackOption.DestinationTLSProbe) {
 			f.destination = newDestinationFallback([2]C.Proxy{proxies[0], proxies[1]})
 			f.destination.tlsProbe = fallbackOption.DestinationTLSProbe
+			f.destination.manual = func() bool { return f.selected.Load() != "" }
+			f.destination.retest.Store(int64(time.Duration(fallbackOption.DestinationRetestMinutes) * time.Minute))
 			if fallbackOption.DestinationNetwork != "" || fallbackOption.DestinationNetworkAuto {
 				network := fallbackOption.DestinationNetwork
 				if f.destination.tlsProbe {
 					network = "tls-probe-v1:" + network
 				}
 				f.destination.disk = newDestinationHistory(option.Name, network, f.destination.proxies)
-				if fallbackOption.DestinationNetworkAuto {
-					f.destination.network = destinationNetworkScope
-					// Start the initial observation before accepting client traffic.
-					destinationNetworks.scope(time.Now(), readDestinationNetwork, 0)
-				}
+			}
+			if fallbackOption.DestinationNetworkAuto || fallbackOption.DestinationMemoryNetworkAuto {
+				f.destination.network = destinationNetworkScope
+				// Start the initial observation before accepting client traffic.
+				destinationNetworks.scope(time.Now(), readDestinationNetwork, 0)
 			}
 			if fallbackOption.DestinationLocality && (proxies[0].Type() == C.Direct) != (proxies[1].Type() == C.Direct) {
 				f.destination.locality = newDestinationLocality(fallbackOption.DestinationCDNSuffixes, fallbackOption.DestinationCDNASNs)
