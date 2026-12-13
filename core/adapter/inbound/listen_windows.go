@@ -3,6 +3,7 @@ package inbound
 import (
 	"net"
 	"os"
+	"strings"
 
 	"github.com/metacubex/wireguard-go/ipc/namedpipe"
 	"golang.org/x/sys/windows"
@@ -18,6 +19,13 @@ func ListenNamedPipe(path string) (net.Listener, error) {
 	sddl := os.Getenv("LISTEN_NAMEDPIPE_SDDL")
 	if sddl == "" {
 		sddl = windowsSDDL
+	}
+	if strings.HasPrefix(path, `\\.\pipe\verge-mihomo-adaptive-local-`) {
+		user, err := windows.GetCurrentProcessToken().GetTokenUser()
+		if err != nil {
+			return nil, err
+		}
+		sddl = "D:P(A;;GA;;;" + user.User.Sid.String() + ")"
 	}
 	securityDescriptor, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {

@@ -21,6 +21,30 @@
        scripts-workflow/group_platforms.sh regroups, --check verifies
      HTML comments are stripped by the update dialog's sanitizer and hidden on
      GitHub, so they never reach users. -->
+## v0.1.0
+
+<details>
+<summary><strong> 🐞 修复问题 </strong></summary>
+
+- 修复向使用域名的 HTTPS 站点发布规则时内核可能退出
+- 修复配置了 `hosts` 后，按域名设置的自适应规则可能失效
+
+</details>
+
+<details>
+<summary><strong> ✨ 新增功能 </strong></summary>
+
+- 新增「本地规则发布器」，可在「自适应」内开启、停用和打开管理页
+- 新增个人规则订阅，可将已确认的分流结果定时上传到自己的账号
+
+**🪟 Windows**
+
+- 新增内置固定版 WebView2 的 x64 和 ARM64 安装包
+- 新增独立规则管理器支持，可查看连接出口、修改和撤销规则
+- 新增永久域名和指定 TCP 端口的手动规则同步，限时和程序专用规则保留在本机
+
+</details>
+
 ## v2.6.0
 
 - **Mihomo 内核升级至 v1.19.34**

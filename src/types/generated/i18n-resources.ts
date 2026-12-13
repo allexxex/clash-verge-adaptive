@@ -85,6 +85,25 @@ export interface TranslationResources {
     }
     home: {
       components: {
+        adaptivePublisher: {
+          actionFailed: string
+          details: string
+          loading: string
+          open: string
+          refresh: string
+          retry: string
+          start: string
+          status: {
+            disabled: string
+            failed: string
+            ready: string
+            scheduled: string
+            unavailable: string
+          }
+          stop: string
+          stopDetails: string
+          title: string
+        }
         adaptiveRouting: {
           available: string
           blocked: string

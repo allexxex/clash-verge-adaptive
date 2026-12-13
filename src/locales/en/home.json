@@ -157,6 +157,25 @@
         "adaptive": "Independent rules · DIRECT or {{node}} · Choose Adaptive to switch nodes"
       }
     },
+    "adaptivePublisher": {
+      "title": "Local rule publisher",
+      "loading": "Checking publisher status…",
+      "status": {
+        "disabled": "Disabled · no scheduled uploads",
+        "ready": "Running locally · scheduled uploads are off",
+        "scheduled": "Running locally · scheduled uploads are enabled",
+        "failed": "Could not start. Retry or disable the publisher.",
+        "unavailable": "Unavailable: the core is stopped or does not support this feature."
+      },
+      "details": "Starting only opens the local service; it does not upload rules. Configure the website and explicitly enable scheduled uploads on the management page. Node selection is not required to open or stop this service.",
+      "stopDetails": "Stopping disables the local service and pauses scheduled uploads. It does not withdraw rules already in the cloud. After restarting the service, enable scheduled uploads again on the management page if needed.",
+      "start": "Start locally",
+      "retry": "Retry start",
+      "stop": "Stop and pause uploads",
+      "open": "Open management page",
+      "refresh": "Refresh status",
+      "actionFailed": "The operation could not be confirmed. Refresh the status and try again."
+    },
     "adaptiveRouting": {
       "none": "Select a node",
       "probeOptIn": "Allow additional TLS probes",

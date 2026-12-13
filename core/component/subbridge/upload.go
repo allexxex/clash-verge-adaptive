@@ -13,7 +13,7 @@ import (
 // A tick represents a publishing deadline, never an instruction to visit
 // learned domains, probe a node or refresh the user's node subscription.
 func (p *Publisher) tick(now time.Time) {
-	if !p.ops.TryLock() {
+	if p.lifetime.Err() != nil || !p.ops.TryLock() {
 		return
 	}
 	defer p.ops.Unlock()
@@ -38,7 +38,7 @@ func (p *Publisher) publish() error {
 		}
 	}
 	p.mu.Unlock()
-	current := func() bool { return revoke || bound != "" && p.scope() == bound }
+	current := func() bool { return p.lifetime.Err() == nil && (revoke || bound != "" && p.scope() == bound) }
 	var version uint64
 	var err error
 	switch {
@@ -70,7 +70,7 @@ func (p *Publisher) publish() error {
 }
 
 func (p *Publisher) send(target endpoint, scope string, rules []Rule, current func() bool) (uint64, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+	ctx, cancel := context.WithTimeout(p.lifetime, 18*time.Second)
 	defer cancel()
 	call := func(method string, data []byte) (int, []byte, error) {
 		req, e := http.NewRequestWithContext(ctx, method, target.Base+"/v1/rules", bytes.NewReader(data))

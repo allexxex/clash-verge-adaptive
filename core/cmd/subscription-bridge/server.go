@@ -2,10 +2,8 @@
 package bridgeweb
 
 import (
-	"crypto/rand"
 	"crypto/subtle"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,14 +11,11 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/metacubex/mihomo/adapter/outboundgroup"
 	"github.com/metacubex/mihomo/component/subbridge"
-	"github.com/metacubex/mihomo/tunnel"
 )
 
 //go:embed web/*
@@ -42,70 +37,8 @@ func serve(l net.Listener, h http.Handler) *http.Server {
 	go func() { _ = s.Serve(l) }()
 	return s
 }
-func Start() (func(), error) {
-	dir := os.Getenv("CVA_RULE_DIR")
-	if dir == "" {
-		exe, err := os.Executable()
-		if err != nil {
-			return nil, err
-		}
-		base := filepath.Dir(exe)
-		if _, err = os.Stat(filepath.Join(base, "enable-rule-publisher.flag")); err != nil {
-			return func() {}, nil
-		}
-		dir = filepath.Join(base, "rule-publisher")
-	}
-	if !filepath.IsAbs(dir) {
-		return nil, errors.New("absolute directory required")
-	}
-	a, e := listen("CVA_RULE_PORT", "18769")
-	if e != nil {
-		return nil, e
-	}
-	b, e := listen("CVA_SITE_PORT", "18770")
-	if e != nil {
-		_ = a.Close()
-		return nil, e
-	}
-	ready := false
-	defer func() {
-		if !ready {
-			_ = a.Close()
-			_ = b.Close()
-		}
-	}()
-	p, e := subbridge.OpenPublisher(filepath.Join(dir, "publisher.bin"), "http://"+b.Addr().String(), tunnel.AdaptiveRuleScope)
-	if e != nil {
-		return nil, e
-	}
-	site, e := p.LocalSite(filepath.Join(dir, "site.bin"))
-	if e != nil {
-		return nil, e
-	}
-	var nonce [32]byte
-	if _, e = rand.Read(nonce[:]); e != nil {
-		return nil, e
-	}
-	token := hex.EncodeToString(nonce[:])
-	shortcut := filepath.Join(dir, "admin.url")
-	if e = subbridge.WriteShortcut(shortcut, "http://"+a.Addr().String()+"/open/"+token); e != nil {
-		return nil, e
-	}
-	admin := serve(a, handler(p, a.Addr().String(), token))
-	local := serve(b, site)
-	outboundgroup.InstallRuleFeed(p)
-	p.Start()
-	ready = true
-	return func() {
-		outboundgroup.InstallRuleFeed(nil)
-		_ = admin.Close()
-		_ = local.Close()
-		_ = p.Close()
-		_ = os.Remove(shortcut)
-	}, nil
-}
-
-func handler(p *subbridge.Publisher, host, token string) http.Handler {
+func handler(p *subbridge.Publisher, auth *access) http.Handler {
+	host := auth.host
 	files, _ := fs.Sub(web, "web")
 	static := http.FileServer(http.FS(files))
 	const cookie = "cva_rule_admin"
@@ -115,18 +48,19 @@ func handler(p *subbridge.Publisher, host, token string) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'")
 		origin := r.Header.Get("Origin")
-		if r.Host != host || origin != "" && origin != "http://"+host {
+		peer, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil || peer != "127.0.0.1" || r.Host != host || origin != "" && origin != "http://"+host {
 			http.NotFound(w, r)
 			return
 		}
 		path := r.URL.Path
-		if r.Method == "GET" && subtle.ConstantTimeCompare([]byte(path), []byte("/open/"+token)) == 1 {
-			http.SetCookie(w, &http.Cookie{Name: cookie, Value: token, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: "/"})
+		if r.Method == "GET" && r.URL.RawQuery == "" && r.URL.RawPath == "" && auth.consume(path) {
+			http.SetCookie(w, &http.Cookie{Name: cookie, Value: auth.session, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: "/"})
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
 		c, e := r.Cookie(cookie)
-		if e != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(token)) != 1 {
+		if e != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(auth.session)) != 1 {
 			w.WriteHeader(403)
 			return
 		}

@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { verifyExtra } from './adaptive-extra.mjs'
 
 export const targets = {
   'x86_64-pc-windows-msvc': { os: 'windows', arch: 'amd64', label: 'windows-x64' },
@@ -387,6 +388,8 @@ async function verifyAll(directory) {
     const manifest = JSON.parse(await fs.readFile(path.join(targetDirectory, 'manifest.json')))
     validateManifest(manifest, target, expectedVersion, expectedCommit)
     await verifyTarget(targetDirectory, manifest, expectedVersion, expectedCommit)
+    const extra = await verifyExtra(targetDirectory, manifest)
+    if (extra) checksumLines.push(extra.sha256 + '  ' + extra.name)
     for (const row of manifest.artifacts) checksumLines.push(row.sha256 + '  ' + row.name)
   }
   await fs.writeFile(path.join(directory, 'SHA256SUMS.txt'), checksumLines.sort().join('\n') + '\n')

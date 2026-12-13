@@ -35,6 +35,7 @@ macro_rules! desktop_commands {
             cmd::patch_clash_mode,
             cmd::get_clash_mode,
             cmd::take_adaptive_request,
+            cmd::adaptive_publisher,
             cmd::get_adaptive_selection,
             cmd::get_adaptive_preferences,
             cmd::get_adaptive_learning_preferences,

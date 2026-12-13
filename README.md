@@ -4,11 +4,21 @@ A community fork of [Clash Verge Rev](https://github.com/clash-verge-rev/clash-v
 
 自适应分流只在 **DIRECT（直连）和你明确选择的一个节点**之间选择。不会扫描订阅中的其他节点，也不会自动切到未选的 NAT 节点。
 
+[下载正式版](https://github.com/allexxex/clash-verge-adaptive/releases/latest) · [安装和使用](docs/USAGE.md) · [自适应订阅网站](https://github.com/allexxex/adaptive-subscription) · [Windows 规则管理器](https://github.com/allexxex/adaptive-rule-manager)
+
+## 在不同设备间同步规则
+
+1. 在学习电脑上安装对应系统的客户端。导入原机场订阅，选择「自适应」和一个可用节点，开启学习持久化。复测周期选择「永久」，已保存的结果就不会按时间到期。
+2. 在「自适应」的「本地规则发布器」中选择「开启本机服务 → 打开管理页」，绑定网络和节点。填入[自适应订阅网站](https://github.com/allexxex/adaptive-subscription)中自己账号的站点地址与读写密钥，先上传一次，核对条数，再开启定时上传。可选用[独立规则管理器](https://github.com/allexxex/adaptive-rule-manager/releases)检查出口和修改本机规则。
+3. 在接收端登录网站，选择「规则订阅 → 导入原机场订阅」。浏览器在本地生成引用原机场和个人规则的 Mihomo 配置。导入后手选节点，节点与规则各自定时更新。小火箭分别导入节点订阅和远程配置。配置含私密链接，请勿分享。
+
+完整配置仅引用原机场节点。需要保留旧分组、DNS 或脚本时，请先备份，参考[手动合并与发布说明](docs/RULE-PUBLISHING.md)。电脑关机后，其他设备仍可获取最后一次成功上传的规则。
+
 ## Adaptive rule subscriptions
 
 The optional [adaptive subscription website](https://github.com/allexxex/adaptive-subscription) is a separate project with its own releases. It serves routing decisions through private subscription URLs and supports separate user accounts. The [self-hosted Go origin](docs/RULE-PUBLISHING.md) remains a single-publisher alternative. Keep your existing node subscription and manually selected exit on each device. The learning desktop publishes a snapshot after local approval. Clients can poll the same private rule links for updates. Do not share read URLs or use a desktop's direct exceptions on an unrelated network.
 
-For the Windows rules edition, extract the portable package into a private directory. Run the included publishing enable script, start Adaptive, enable persistent learning and open `rule-publisher/admin.url`. Bind the active environment before publishing. [Rebuild instructions](docs/RULES-REBUILD.md) cover the desktop and core separately. The Shadowrocket configuration has syntax and HTTP coverage only. Actual iOS behavior still requires device testing.
+On Windows, macOS or Linux, open the Adaptive dialog and enable the local publisher. Open its dashboard, then bind the network and selected node before authorizing uploads. The [rebuild instructions](docs/RULES-REBUILD.md) cover the bundled core and desktop. Shadowrocket links and response formats have automated coverage. Background refresh still needs an iPhone test.
 
 ## Downloads
 
@@ -20,20 +30,20 @@ See the [build and release guide](docs/BUILD-AND-RELEASE.md), [test procedure](A
 
 The release pipeline targets the platforms distributed by upstream.
 
-| System | Architectures | Installer | Portable distribution |
+| System | Architectures | Installer | Additional download |
 | --- | --- | --- | --- |
-| Windows | x64, ARM64 | NSIS setup .exe | .zip |
-| macOS | Intel, Apple Silicon | .dmg | application archive |
-| Linux | x64, ARM64, ARMv7 | .deb, .rpm | application archive |
+| Windows | x64, ARM64 | NSIS setup .exe | Fixed WebView2 setup .exe |
+| macOS | Intel, Apple Silicon | .dmg | .app.tar.gz |
+| Linux | x64, ARM64, ARMv7 | .deb | .rpm |
 
-Portable packages keep their configuration in the included portable layout. Linux archives still require the platform's GTK/WebKit runtime. Windows requires WebView2. macOS packages without an Apple Developer certificate are not notarized. Do not interpret the target matrix as a record of completed device tests.
+The 14 installation and application packages are accompanied by eight Tauri updater signatures and `latest.json`. See [the signing guide](docs/BUILD-AND-RELEASE.md) for verification. Windows packages lack an Authenticode certificate for the app. macOS applications have ad-hoc signatures and lack Apple notarization.
 
 ## 使用
 
 1. 下载与你的系统和 CPU 对应的包。便携包需要完整解压到可写的新目录，不要覆盖原版 Clash。
 2. 导入自己的订阅，切换到“自适应”，明确选中一个受支持的具体节点。
 3. 保持 ChatGPT/OpenAI 固定走所选代理的选项开启。这些连接直接显示所选代理属于预期行为。
-4. 日常使用时只让一个代理客户端控制系统代理或 TUN。测试版使用独立配置目录，但两个客户端同时接管系统网络仍会相互影响。
+4. 日常使用时只让一个代理客户端控制系统代理或 TUN。自适应版使用独立配置目录，但两个客户端同时接管系统网络仍会相互影响。
 5. 本发行版不安装或管理原版 Clash 服务。TUN 需要管理员权限。普通代理可在未提权状态下使用。
 
 仅在自适应模式内启用逐目标 TCP 选择。规则、全局、直连模式保持各自含义。UDP 使用选定节点支持的路径，不参与 TCP 竞争。UI 会拒绝当前实现不支持的节点或组合。不要将旧的自适应全局脚本叠加到本客户端。
@@ -53,7 +63,7 @@ The selector measures connection establishment per domain and port. It does not 
 
 New Adaptive selections remember routes locally by default, with no time limit or scheduled retest. An existing false value, including the RC.2 default, stays disabled. Preferences are saved separately per subscription. Changing only the interval preserves open connections. Set a retest interval to compare paths on the next new connection after that interval. The desktop isolates choices by the observed IPv4 gateway network, subscription, selected node definition and optional network label. When identity or node availability is unknown, the selected node is the fallback. Until forwarding has been demonstrated with verified TLS through the selected node, no new direct probe may start. Legacy direct records require a fresh comparison. HTTP and SOCKS5 use a TLS-only check of www.gstatic.com via the chosen node. See [learning and recovery tests](ADAPTIVE-TESTING.md#persistent-learning).
 
-Automatic application and core updates are disabled for this fork until a dedicated, signed update channel is available. Updates must come from this repository's releases.
+Use this repository’s [Releases](https://github.com/allexxex/clash-verge-adaptive/releases) to update the app. The signed updater metadata uses [the fork’s public key](docs/adaptive-release.pub). Automatic application and core upgrades remain disabled. Scheduled provider and routing-rule updates run independently.
 
 ## Source and licensing
 

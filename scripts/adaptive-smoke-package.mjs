@@ -11,6 +11,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { binaryArchitecture, sha256, targetInfo, validateManifest } from './adaptive-release.mjs'
 import { smokeInstall } from './adaptive-smoke-install.mjs'
+import { fileHash, verifyExtra } from './adaptive-extra.mjs'
 import { smokeDesktopRestart } from './adaptive-smoke-restart.mjs'
 
 const env = process.env
@@ -27,6 +28,7 @@ assert.match(commit, /^[a-f0-9]{40}$/)
 const directory = path.resolve('candidate')
 const manifest = JSON.parse(await fs.readFile(path.join(directory, 'manifest.json')))
 validateManifest(manifest, target, JSON.parse(await fs.readFile('package.json')).version, commit)
+const extra = await verifyExtra(directory, manifest)
 for (const row of manifest.artifacts) {
   const file = path.join(directory, row.name)
   assert.equal((await fs.stat(file)).size, row.size)
@@ -121,6 +123,17 @@ async function launch(executable, data = installedData, probe) {
     assert.match(text, /^mixed-port:\s*17897\s*$/m)
     if (probe) await probe(text)
     else await proxyOnce()
+    if (windows && info.arch === 'amd64' && data === installedData && env.MANAGER_COMMIT) {
+      const manager = path.resolve('manager-under-test')
+      const current = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: manager, encoding: 'utf8' }).trim()
+      assert.equal(current, env.MANAGER_COMMIT)
+      const output = execFileSync('go', ['test', '-p', '2', '-mod=readonly', '-count=1', '-v', '-run', '^TestInstalledAdaptiveClient$', '.'], {
+        cwd: manager, encoding: 'utf8', timeout: 180000,
+        env: { ...env, CVA_TEST_INSTALLED_EXE: executable, CGO_ENABLED: '0', GOMAXPROCS: '2' },
+      })
+      assert.match(output, /--- PASS: TestInstalledAdaptiveClient /)
+      console.log('Verified the installed executable and automatic pipe discovery with manager revision', current)
+    }
     alive()
     if (!probe) console.log('GUI stayed running and delivered one loopback request via its own mixed port.', data)
   } catch (error) {
@@ -188,6 +201,8 @@ try {
   const useTun = windows && info.arch === 'amd64'
   runCore(core, armv7 ? { CVA_CORE_RUNNER: 'qemu-arm' } : {})
   if (!armv7) {
+    execFileSync(process.execPath, ['scripts/adaptive-smoke-publisher-control.mjs', core],
+      { stdio: 'inherit', timeout: 120000 })
     const portableRoot = path.dirname(paths.get('portable.flag'))
     const launcher = info.os === 'linux' ? path.join(portableRoot, '..', 'start.sh') : paths.get(guiName)
     const data = path.join(portableRoot, 'data')
@@ -213,6 +228,60 @@ try {
     if (useTun) runCore(path.join(path.dirname(executable), coreName), { CVA_WINDOWS_TUN: '1' })
     await checkUpstream()
   } })
+  await checkUpstream()
+  if (windows) {
+    const fixed = path.join(scratch, 'fixed-install')
+    await fs.mkdir(fixed)
+    // Tauri embeds the fixed runtime path in a separate GUI executable.
+    // All other files, including the selected project's core, must match.
+    const fixedManifest = {
+      ...manifest,
+      requiredFiles: manifest.requiredFiles.map(row => row.path.endsWith('/' + guiName)
+        ? { ...row, sha256: extra.guiSha256 } : row),
+      artifacts: [{ ...extra, kind: 'installer-exe' }],
+    }
+    const fixedResult = await smokeInstall({
+      manifest: fixedManifest, directory, temp: fixed,
+      launch: async executable => {
+        const browser = path.join(path.dirname(executable), 'WebView2', 'msedgewebview2.exe')
+        assert.equal(await fileHash(browser), extra.browserSha256)
+        assert.equal(binaryArchitecture(await fs.readFile(browser)), info.arch)
+        await launch(executable, installedData, async () => {
+          await proxyOnce()
+          // A system-wide Evergreen browser must not mask missing fixed files.
+          const deadline = Date.now() + 30000
+          for (;;) {
+            const processes = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+              'Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }; exit 0'],
+            { encoding: 'utf8', windowsHide: true })
+            if (processes.split(/\r?\n/).some(s => s.toLowerCase() === browser.toLowerCase())) break
+            assert(Date.now() < deadline, 'The installed application did not launch the pinned WebView2 runtime')
+            await delay(1000)
+          }
+        })
+        await checkUpstream()
+      },
+    })
+    assert(fixedResult.launched && fixedResult.uninstalled)
+    assert(!(await fs.stat(path.join(fixed, 'installed/WebView2/msedgewebview2.exe')).catch(() => null)))
+    installed.checked.push('installer-fixed')
+  }
+  if (mac) {
+    const updater = path.join(scratch, 'updater')
+    const app = 'Clash Verge Adaptive.app'
+    await fs.mkdir(updater)
+    const file = path.join(directory, extra.name)
+    const pathsInTar = execFileSync(tar, ['-tzf', file], { encoding: 'utf8' }).trimEnd().split('\n')
+    assert(pathsInTar.every(name => name.startsWith(app + '/') && !name.split('/').includes('..')))
+    execFileSync(tar, ['-xzf', file, '-C', updater])
+    execFileSync('codesign', ['--verify', '--deep', '--strict', path.join(updater, app)])
+    for (const row of manifest.requiredFiles.filter(r => r.path.includes('/' + app + '/'))) {
+      const relative = row.path.slice(row.path.indexOf(app + '/'))
+      assert.equal(await fileHash(path.join(updater, relative)), row.sha256, relative)
+    }
+    await launch(path.join(updater, app, 'Contents/MacOS', guiName), installedData, proxyOnce)
+    installed.checked.push('app-archive')
+  }
   await checkUpstream()
   console.log(JSON.stringify({ target, commit, portableLaunch: !armv7, installed }))
 } finally {

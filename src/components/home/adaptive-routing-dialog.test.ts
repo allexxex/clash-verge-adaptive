@@ -108,8 +108,19 @@ beforeEach(() => {
 it('hides draft defaults and blocks node application until the profile read completes', () => {
   const html = render()
   expect(html).toContain('data-adaptive-settings-state="loading"')
+  expect(html).toContain('data-adaptive-publisher=')
   expect(persistenceInput(html)).toBeUndefined()
   expect(nodeButton(html)).toContain('disabled=""')
+})
+
+it('keeps publisher controls mounted before a profile or node is selected', () => {
+  state.profile = ''
+  state.saved = null
+  const html = render()
+  expect(html).toContain('data-adaptive-publisher=')
+  expect(html).toContain('data-publisher-action="open"')
+  expect(html).toContain('data-publisher-action="stop"')
+  expect(nodeButton(html)).toBeUndefined()
 })
 
 it('keeps a saved false value and the profile interval visible without claiming who disabled it', () => {

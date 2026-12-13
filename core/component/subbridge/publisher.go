@@ -1,6 +1,7 @@
 package subbridge
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -12,16 +13,19 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/metacubex/mihomo/component/dialer"
 )
 
 // The local database keeps only exportable decisions. No connection counters,
 // original URLs, subscription credentials, or node labels enter a Snapshot.
 type destination struct {
-	Host      string `json:"-"`
-	Port      uint16 `json:"-"`
-	Learned   string `json:",omitempty"`
-	Manual    string `json:",omitempty"`
-	Withdrawn bool   `json:",omitempty"`
+	Host          string `json:"-"`
+	Port          uint16 `json:"-"`
+	Learned       string `json:",omitempty"`
+	Manual        string `json:",omitempty"`
+	ManualUpdated int64  `json:",omitempty"`
+	Withdrawn     bool   `json:",omitempty"`
 }
 
 func (d destination) effective() (Rule, string) {
@@ -44,6 +48,7 @@ type database struct {
 	Enabled, PendingRevoke, EmptyOK bool
 	Upload, Pull                    int
 	Version                         uint64
+	ManualRevision                  uint64
 	Updated                         string
 	Records                         map[string]map[string]destination
 }
@@ -62,7 +67,9 @@ func token() (string, error) {
 }
 
 type Publisher struct {
-	mu sync.Mutex
+	lifetime context.Context
+	cancel   context.CancelFunc
+	mu       sync.Mutex
 	// Serialize administrator edits and snapshots, but never hold mu for I/O.
 	ops                sync.Mutex
 	disk               sync.Mutex
@@ -80,7 +87,14 @@ type Publisher struct {
 
 func OpenPublisher(file, localBase string, scope func() string) (*Publisher, error) {
 	p := &Publisher{file: file, scope: scope, client: &http.Client{
-		Timeout: 12 * time.Second, Transport: &http.Transport{IdleConnTimeout: 30 * time.Second, MaxIdleConnsPerHost: 1, DisableCompression: true},
+		Timeout: 12 * time.Second,
+		Transport: &http.Transport{
+			// The embedded core explicitly forbids net.DefaultResolver. Resolve
+			// through Mihomo while retaining the original HTTPS host for SNI
+			// and the standard transport's certificate and hostname checks.
+			DialContext:     dialer.NewDialer().DialContext,
+			IdleConnTimeout: 30 * time.Second, MaxIdleConnsPerHost: 1, DisableCompression: true,
+		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, dirty: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
 	b, e := LoadState(file)
@@ -136,6 +150,7 @@ func OpenPublisher(file, localBase string, scope func() string) (*Publisher, err
 		return nil, e
 	}
 	p.schedule(time.Now())
+	p.lifetime, p.cancel = context.WithCancel(context.Background())
 	return p, nil
 }
 func (p *Publisher) LocalSite(file string) (http.Handler, error) {
@@ -199,20 +214,53 @@ func (p *Publisher) Start() {
 		}
 	}()
 }
-func (p *Publisher) Close() error {
+func (p *Publisher) Close() error { return p.shutdown(false) }
+
+// Disable cancels any outstanding request, then drains administrator writes and
+// pauses all automatic sends before returning. A normal application exit uses
+// Close and preserves an explicitly configured publishing schedule.
+func (p *Publisher) Disable() error { return p.shutdown(true) }
+
+func (p *Publisher) shutdown(pause bool) error {
+	p.cancel()
 	close(p.stop)
 	<-p.done
+	p.ops.Lock()
+	defer p.ops.Unlock()
 	p.client.CloseIdleConnections()
+	if pause {
+		return p.pause()
+	}
 	return p.flush()
 }
 
+// PauseBeforeStart must run before Start, on an explicit local re-enable.
+// Old settings must not silently re-authorize a timed PUT or retry a revoke.
+func (p *Publisher) PauseBeforeStart() error { return p.pause() }
+
+func (p *Publisher) pause() error {
+	p.mu.Lock()
+	if p.data.Enabled || p.data.PendingRevoke {
+		p.data.Enabled, p.data.PendingRevoke = false, false
+		p.changed()
+	}
+	p.mu.Unlock()
+	return p.flush()
+}
+
+func (p *Publisher) Scheduled() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.data.Enabled || p.data.PendingRevoke
+}
+
 func (p *Publisher) Observe(scope, host string, port uint16, direct bool) {
-	if scope == "" || protected(host) {
+	if p.lifetime.Err() != nil || scope == "" || protected(host) {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if scope != p.data.Bound {
+	if p.lifetime.Err() != nil || scope != p.data.Bound {
 		return
 	}
 	path := "PROXY"
@@ -266,6 +314,9 @@ type Action struct {
 func (p *Publisher) Action(a Action) error {
 	p.ops.Lock()
 	defer p.ops.Unlock()
+	if p.lifetime.Err() != nil {
+		return errors.New("发布器已停止")
+	}
 	current := p.scope()
 	if err := p.commit(a, current); err != nil {
 		return err
@@ -407,6 +458,7 @@ func (p *Publisher) apply(a Action, current string) error {
 		if err != nil || a.Port == 0 || protected(host) {
 			return errors.New("请填写有效完整域名和 TCP 端口，固定保护域名不可改动")
 		}
+		d.ManualRevision++
 		k := key(host, a.Port)
 		rows := d.Records[current]
 		r, exists := rows[k]
@@ -431,6 +483,7 @@ func (p *Publisher) apply(a Action, current string) error {
 			r.Withdrawn = false
 			r.Manual = ""
 		}
+		r.ManualUpdated = time.Now().Unix()
 		if r.Learned == "" && r.Manual == "" && !r.Withdrawn {
 			if exists {
 				delete(rows, k)
@@ -458,17 +511,26 @@ type viewRule struct {
 	Kind string `json:"kind"`
 }
 
-func (p *Publisher) State() map[string]any {
+func (p *Publisher) State() map[string]any { return p.state(true) }
+
+// ManagerSummary omits the console's bound-scope table. The companion
+// receives rows separately and exclusively for the current network/node.
+func (p *Publisher) ManagerSummary() map[string]any { return p.state(false) }
+
+func (p *Publisher) state(includeRows bool) map[string]any {
 	current := p.scope()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	d := &p.data
-	rows := make([]viewRule, 0, len(d.Records[d.Bound]))
-	for _, r := range d.Records[d.Bound] {
-		rr, kind := r.effective()
-		rows = append(rows, viewRule{rr, kind})
+	var rows []viewRule
+	if includeRows {
+		rows = make([]viewRule, 0, len(d.Records[d.Bound]))
+		for _, r := range d.Records[d.Bound] {
+			rr, kind := r.effective()
+			rows = append(rows, viewRule{rr, kind})
+		}
+		sort.Slice(rows, func(i, j int) bool { return less(rows[i].Rule, rows[j].Rule) })
 	}
-	sort.Slice(rows, func(i, j int) bool { return less(rows[i].Rule, rows[j].Rule) })
 	status := "手动发布"
 	switch {
 	case d.PendingRevoke:
@@ -477,7 +539,7 @@ func (p *Publisher) State() map[string]any {
 		status = "等待绑定范围"
 	case d.Bound != current:
 		status = "范围变化，已暂停"
-	case len(rows) == 0:
+	case len(d.Records[d.Bound]) == 0:
 		status = "等待新规则"
 	case d.Enabled:
 		status = "定时发布中"

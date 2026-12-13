@@ -36,6 +36,7 @@ import {
 import { useProfiles } from '@/hooks/use-profiles'
 import { useProxiesData } from '@/providers/app-data-context'
 
+import { AdaptivePublisher } from './adaptive-publisher'
 import {
   adaptiveExit,
   adaptiveNodes,
@@ -78,16 +79,16 @@ function NodeList({
   const saved = useAdaptiveSelection(profile, Boolean(onApply))
   const { proxyView, isProxyViewPending, isProxyViewError } = useProxiesData()
   const [query, setQuery] = useState('')
-  const searchInput = useRef<HTMLInputElement>(null)
-  const selectedButton = useRef<HTMLButtonElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const selectedButtonRef = useRef<HTMLButtonElement>(null)
   const clearSearch = () => {
     setQuery('')
-    searchInput.current?.focus()
+    searchInputRef.current?.focus()
   }
   const locateCurrent = () => {
     setQuery('')
     requestAnimationFrame(() => {
-      const button = selectedButton.current
+      const button = selectedButtonRef.current
       button?.focus({ preventScroll: true })
       button?.scrollIntoView({ block: 'nearest' })
     })
@@ -233,6 +234,7 @@ function NodeList({
       }}
     >
       <Stack spacing={1.5}>
+        {onApply && <AdaptivePublisher />}
         {onApply && !preferencesLoaded ? (
           !saved.error && (
             <Alert severity="info" data-adaptive-settings-state="loading">
@@ -466,7 +468,7 @@ function NodeList({
         <TextField
           size="small"
           fullWidth
-          inputRef={searchInput}
+          inputRef={searchInputRef}
           value={query}
           autoComplete="off"
           placeholder={t('home.components.adaptiveRouting.search')}
@@ -556,7 +558,7 @@ function NodeList({
               return (
                 <ButtonBase
                   key={row.node}
-                  ref={selected ? selectedButton : undefined}
+                  ref={selected ? selectedButtonRef : undefined}
                   data-adaptive-node={row.node}
                   aria-pressed={selected}
                   disabled={locked || !settingsValid}

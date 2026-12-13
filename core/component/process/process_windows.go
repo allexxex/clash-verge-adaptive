@@ -62,6 +62,18 @@ func initWin32API() error {
 }
 
 func findProcessName(network string, ip netip.Addr, srcPort int) (uint32, string, error) {
+	_, path, err := processBySocket(network, ip, srcPort)
+	return 0, path, err
+}
+
+// The Windows owner PID and path must come from the same socket lookup.
+// The UID is not available on this platform and remains zero.
+func FindProcessOwner(network string, ip netip.Addr, srcPort int) (uid, pid uint32, path string, err error) {
+	pid, path, err = processBySocket(network, ip, srcPort)
+	return 0, pid, path, err
+}
+
+func processBySocket(network string, ip netip.Addr, srcPort int) (uint32, string, error) {
 	once.Do(func() {
 		err := initWin32API()
 		if err != nil {
@@ -100,7 +112,7 @@ func findProcessName(network string, ip netip.Addr, srcPort int) (uint32, string
 		return 0, "", err
 	}
 	pp, err := getExecPathFromPID(pid)
-	return 0, pp, err
+	return pid, pp, err
 }
 
 type searcher struct {

@@ -66,14 +66,16 @@ jobs:
           cache-dependency-path: core/go.sum
       - run: pnpm install --frozen-lockfile
       - name: Release gate regression tests
-        run: node --test scripts/adaptive-release.test.mjs
+        run: node --test scripts/adaptive-release.test.mjs scripts/adaptive-publication.test.mjs
       - name: Frontend type and behavior tests
         run: |
           pnpm typecheck
           pnpm test
       - name: Adaptive core behavior and race tests
         working-directory: core
-        run: go test -mod=readonly -tags with_gvisor -race -count=1 ./adapter/outboundgroup ./component/profile/cachefile ./dns ./tunnel -run 'Destination|Locality'
+        run: |
+          go test -mod=readonly -tags with_gvisor -race -count=1 ./adapter/outboundgroup ./component/profile/cachefile ./dns ./tunnel -run 'Destination|Locality'
+          go test -mod=readonly -tags with_gvisor -race -count=1 ./component/subbridge ./component/adaptivemanager ./cmd/subscription-bridge
 
   build:
     needs: plan
@@ -154,6 +156,16 @@ jobs:
         run: pnpm tauri build --target ${{ matrix.target }} --features split-desktop -- --locked
       - name: Assemble and verify portable package
         run: node scripts/adaptive-release.mjs package ${{ matrix.target }}
+      - name: Stage a signed Microsoft runtime for the fixed Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/adaptive-webview2.ps1 -Target '${{ matrix.target }}'
+      - name: Build a second NSIS package with the pinned WebView2 runtime
+        if: runner.os == 'Windows'
+        run: pnpm tauri build --target ${{ matrix.target }} --features split-desktop --config src-tauri/adaptive-fixed.json -- --locked
+      - name: Verify fixed Windows installer or signed macOS application archive
+        if: runner.os != 'Linux'
+        run: node scripts/adaptive-extra.mjs ${{ matrix.target }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.target }}
@@ -218,13 +230,13 @@ jobs:
             exit 1
           fi
           cat > release-notes.md <<EOF
-          Experimental Clash Verge Adaptive build from commit $GITHUB_SHA.
+          Internal build candidate from commit $GITHUB_SHA. Complete package acceptance and offline signature verification before public release.
 
           The workflow completed frontend tests, adaptive core tests with Go's race detector, full backend and subscription library tests on Windows x64, both macOS architectures and Linux x64/ARM64, and builds for all seven target architectures. Each portable archive and its included core/resources passed integrity checks.
 
-          Cross compilation and unit tests do not establish live TUN behavior on every platform or compatibility with your proxy provider. Inspect the workflow logs and test in an isolated environment before replacing a daily client. This release does not include Shadowrocket rule subscriptions.
+          See docs/USAGE.md for desktop learning, the separate multi-account subscription website, and the optional Windows rule manager.
 
-          Windows installers use the WebView2 bootstrapper. No fixed WebView2 runtime is bundled. macOS builds use ad-hoc signing without Apple notarization. Linux portable packages require the system GTK/WebKit libraries.
+          Windows includes standard and fixed WebView2 installers. macOS uses ad-hoc signing without Apple notarization. Linux requires compatible system GTK/WebKit libraries.
 
           The adaptive mode chooses only DIRECT or the node explicitly selected in this client. Existing upstream Clash installations use separate application data and executables.
 

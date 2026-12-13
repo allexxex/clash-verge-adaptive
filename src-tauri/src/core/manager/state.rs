@@ -245,7 +245,7 @@ impl CoreManager {
             .shell()
             .sidecar(clash_core.as_str())
             .map_err(|error| anyhow::anyhow!("failed to build sidecar command for core {clash_core:?}: {error:#}"))?;
-        let command = command.args([
+        let command = command.env("CVA_DESKTOP_PUBLISHER", "1").args([
             "-d",
             dirs::path_to_str(&config_dir)?,
             "-f",

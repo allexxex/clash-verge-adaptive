@@ -92,6 +92,7 @@ pub fn proxy_aware_error(error: &anyhow::Error) -> CommandFailure {
 }
 
 // Command modules
+pub mod adaptive_publisher;
 pub mod app;
 pub mod backup;
 pub mod clash;
@@ -111,6 +112,7 @@ pub mod verge;
 pub mod webdav;
 
 // Re-export all command functions for backwards compatibility
+pub use adaptive_publisher::*;
 pub use app::*;
 pub use backup::*;
 pub use clash::*;

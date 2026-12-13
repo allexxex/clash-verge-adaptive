@@ -17,6 +17,7 @@ import (
 
 	bridgeweb "github.com/metacubex/mihomo/cmd/subscription-bridge"
 	"github.com/metacubex/mihomo/common/cmd"
+	"github.com/metacubex/mihomo/component/adaptivemanager"
 	"github.com/metacubex/mihomo/component/age"
 	"github.com/metacubex/mihomo/component/generator"
 	"github.com/metacubex/mihomo/component/geodata"
@@ -236,9 +237,12 @@ func main() {
 	}
 
 	defer executor.Shutdown()
-	if closeFeed, err := bridgeweb.Start(); err == nil {
+	defer adaptivemanager.Flush()
+	closeFeed, feedErr := bridgeweb.Start()
+	if closeFeed != nil {
 		defer closeFeed()
-	} else {
+	}
+	if feedErr != nil {
 		log.Warnln("Rule publisher unavailable. Check its ports, file ownership and protected state.")
 	}
 

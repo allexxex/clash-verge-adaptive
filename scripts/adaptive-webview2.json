@@ -1,0 +1,15 @@
+{
+  "version": "159.0.4402.55",
+  "x64": {
+    "browserSha256": "969609756af706eaccb6bb3d034ead3f35de709e7443c03cdff4db9c3ef754a2",
+    "url": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/23187849-6448-4ddb-a795-f73e2e5381e5/Microsoft.WebView2.FixedVersionRuntime.159.0.4402.55.x64.cab",
+    "sha256": "959cd7b6a485455e48c4434c8a91d41d35d2f46412ab4c9a75def82320be3fe4",
+    "size": 437491712
+  },
+  "arm64": {
+    "browserSha256": "096f047a207d204cd7554ab3aec9e96e5985ac6543ab4016a91ebd0de8d3b3d5",
+    "url": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/1d1b9229-f92e-4ed2-831c-2680d275bfe0/Microsoft.WebView2.FixedVersionRuntime.159.0.4402.55.arm64.cab",
+    "sha256": "41b1d54e4d9ba23f44ca6069d7fc671707a790563d6d81fed94b6bbff46250f0",
+    "size": 394208900
+  }
+}

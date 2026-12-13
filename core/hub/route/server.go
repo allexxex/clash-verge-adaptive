@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/metacubex/mihomo/adapter/inbound"
+	bridgeweb "github.com/metacubex/mihomo/cmd/subscription-bridge"
 	"github.com/metacubex/mihomo/common/utils"
+	"github.com/metacubex/mihomo/component/adaptivemanager"
 	"github.com/metacubex/mihomo/component/ca"
 	"github.com/metacubex/mihomo/component/ech"
 	C "github.com/metacubex/mihomo/constant"
@@ -283,11 +285,23 @@ func startUnix(cfg *Config) {
 			log.Errorln("External controller unix listen error: %s", err)
 			return
 		}
-		_ = os.Chmod(addr, 0o666)
+		name := filepath.Base(addr)
+		desktop := os.Getenv("CVA_DESKTOP_PUBLISHER") == "1" && (name == "verge-mihomo.sock" || name == "verge-adaptive.sock" || name == "verge-adaptive-dev.sock")
+		var handler http.Handler = router(cfg.IsDebug, "", cfg.DohServer, cfg.Cors)
+		if desktop {
+			if err = os.Chmod(addr, 0600); err != nil {
+				_ = l.Close()
+				log.Errorln("Could not restrict desktop socket permissions")
+				return
+			}
+			handler = bridgeweb.PrivateControl(handler)
+		} else {
+			_ = os.Chmod(addr, 0o666)
+		}
 		log.Infoln("RESTful API unix listening at: %s", l.Addr().String())
 
 		server := &http.Server{
-			Handler: router(cfg.IsDebug, "", cfg.DohServer, cfg.Cors),
+			Handler: handler,
 		}
 		unixServer = server
 		if err = server.Serve(l); err != nil {
@@ -297,6 +311,7 @@ func startUnix(cfg *Config) {
 }
 
 func startPipe(cfg *Config) {
+	adaptivemanager.SetPrivatePipe(strings.HasPrefix(cfg.PipeAddr, `\\.\pipe\verge-mihomo-adaptive-local-`))
 	// first stop existing server
 	if pipeServer != nil {
 		_ = pipeServer.Close()
@@ -317,9 +332,14 @@ func startPipe(cfg *Config) {
 		}
 		log.Infoln("RESTful API pipe listening at: %s", l.Addr().String())
 
-		server := &http.Server{
-			Handler: router(cfg.IsDebug, "", cfg.DohServer, cfg.Cors),
+		var handler http.Handler = router(cfg.IsDebug, "", cfg.DohServer, cfg.Cors)
+		if strings.HasPrefix(cfg.PipeAddr, `\\.\pipe\verge-mihomo-adaptive-local-`) {
+			handler = adaptivemanager.PrivatePipe(handler)
+			if os.Getenv("CVA_DESKTOP_PUBLISHER") == "1" {
+				handler = bridgeweb.PrivateControl(handler)
+			}
 		}
+		server := &http.Server{Handler: handler}
 		pipeServer = server
 		if err = server.Serve(l); err != nil {
 			log.Errorln("External controller pipe serve error: %s", err)

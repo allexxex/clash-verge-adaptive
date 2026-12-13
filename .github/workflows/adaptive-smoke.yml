@@ -12,6 +12,10 @@ on:
         type: string
         required: true
         default: all
+      manager_commit:
+        description: Optional full public adaptive-rule-manager revision for x64 Windows installation and pipe checks
+        type: string
+        required: false
 
 permissions:
   actions: read
@@ -97,6 +101,24 @@ jobs:
           path: candidate
           run-id: ${{ inputs.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Validate optional independent manager revision
+        if: matrix.target == 'x86_64-pc-windows-msvc' && inputs.manager_commit != ''
+        shell: bash
+        env:
+          MANAGER_SHA: ${{ inputs.manager_commit }}
+        run: '[[ "$MANAGER_SHA" =~ ^[a-f0-9]{40}$ ]]'
+      - name: Check out the independent manager for installed application tests only
+        if: matrix.target == 'x86_64-pc-windows-msvc' && inputs.manager_commit != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: allexxex/adaptive-rule-manager
+          ref: ${{ inputs.manager_commit }}
+          path: manager-under-test
+          persist-credentials: false
       - if: runner.os == 'Linux'
         name: Prepare the isolated desktop and package readers
         run: |
@@ -109,6 +131,7 @@ jobs:
           ADAPTIVE_INSTALL_SMOKE: '1'
           TARGET: ${{ matrix.target }}
           SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
+          MANAGER_COMMIT: ${{ inputs.manager_commit }}
         run: |
           prefix=()
           if [[ "$RUNNER_OS" == Linux ]]; then

@@ -3,6 +3,8 @@ node_modules
 .DS_Store
 dist
 dist-release/
+/src-tauri/WebView2/
+/src-tauri/adaptive-fixed.json
 dist-ssr
 *.local
 update.json

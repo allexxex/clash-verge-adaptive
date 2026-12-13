@@ -15,6 +15,7 @@ import (
 	"github.com/metacubex/mihomo/common/atomic"
 	N "github.com/metacubex/mihomo/common/net"
 	"github.com/metacubex/mihomo/common/utils"
+	"github.com/metacubex/mihomo/component/adaptivemanager"
 	"github.com/metacubex/mihomo/component/loopback"
 	"github.com/metacubex/mihomo/component/nat"
 	"github.com/metacubex/mihomo/component/process"
@@ -266,6 +267,11 @@ func UpdateProxies(newProxies map[string]C.Proxy, newProviders map[string]P.Prox
 	oldProviders = providers
 	proxies = newProxies
 	providers = newProviders
+	if group := newProxies["VERGE-ADAPTIVE"]; group != nil {
+		adaptivemanager.SetSource(group.Adapter())
+	} else {
+		adaptivemanager.SetSource(nil)
+	}
 	configMux.Unlock()
 	return
 }
@@ -291,6 +297,7 @@ func Mode() TunnelMode {
 // SetMode change the mode of tunnel
 func SetMode(m TunnelMode) {
 	mode.Store(m)
+	adaptivemanager.SetRuleMode(m == Rule)
 }
 
 func FindProcessMode() process.FindProcessMode {
@@ -389,13 +396,14 @@ func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err erro
 				attemptProcessLookup = false
 				if !features.CMFA {
 					// normal check for process
-					uid, path, err := process.FindProcessName(metadata.NetWork.String(), metadata.SrcIP, int(metadata.SrcPort))
+					uid, pid, path, err := process.FindProcessOwner(metadata.NetWork.String(), metadata.SrcIP, int(metadata.SrcPort))
 					if err != nil {
 						log.Debugln("[Process] find process error for %s: %v", metadata.String(), err)
 					} else {
 						metadata.Process = filepath.Base(path)
 						metadata.ProcessPath = path
 						metadata.Uid = uid
+						metadata.ProcessID = pid
 
 						if pkg, err := process.FindPackageName(metadata); err == nil { // for android (not CMFA) package names
 							metadata.Process = pkg
@@ -442,6 +450,9 @@ func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err erro
 	// Rule
 	default:
 		proxy, rule, err = match(metadata, helper)
+		if helper.FindProcess != nil && attemptProcessLookup && metadata.NetWork == C.TCP && metadata.SpecialRules == "" && metadata.RematchName == "" && adaptivemanager.Capture() != "" && adaptivemanager.NeedsProcess() {
+			helper.FindProcess()
+		}
 	}
 	return
 }
@@ -587,6 +598,7 @@ func handleTCPConn(connCtx C.ConnContext) {
 		}()
 	}
 
+	managerScope := adaptivemanager.Capture()
 	proxy, rule, err := resolveMetadata(metadata)
 	if err != nil {
 		log.Warnln("[Metadata] parse failed: %s", err.Error())
@@ -611,6 +623,9 @@ func handleTCPConn(connCtx C.ConnContext) {
 	defer cancel()
 	tryDestination := metadata.Type != C.INNER && metadata.SpecialRules == "" && metadata.RematchName == "" && rule != nil && rule.RuleType() == C.MATCH
 	var decision string
+	if managerScope != "" && rule != nil && rule.RuleType() != C.MATCH {
+		decision = "fixed-rule"
+	}
 	var fixedError error
 	remoteConn, err := retry(ctx, func(ctx context.Context) (remoteConn C.Conn, err error) {
 		if fixedError != nil {
@@ -619,10 +634,16 @@ func handleTCPConn(connCtx C.ConnContext) {
 		if tryDestination {
 			tryDestination = false
 			if fixed, ok := proxy.Adapter().(interface {
-				DialRuleOverride(context.Context, *C.Metadata) (C.Conn, bool, error)
+				DialRuleOverride(context.Context, *C.Metadata, string, string, string) (C.Conn, string, error)
 			}); ok {
-				if c, handled, e := fixed.DialRuleOverride(ctx, dialMetadata); handled {
+				local := adaptivemanager.LocalAction(managerScope, metadata)
+				// DNSHosts and DNSMapping can strip the hostname from the
+				// dial address. Match the original host, dial the resolved IP.
+				if c, path, e := fixed.DialRuleOverride(ctx, dialMetadata, metadata.Host, managerScope, local); path != "" {
 					decision = "manual"
+					if managerScope != "" {
+						decision = "manual-" + strings.ToLower(path)
+					}
 					fixedError = e
 					return c, e
 				}
@@ -670,8 +691,10 @@ func handleTCPConn(connCtx C.ConnContext) {
 		logMetadataErr(metadata, rule, proxy, err)
 	})
 	if err != nil {
+		adaptivemanager.Observe(managerScope, metadata, nil, rule, decision, true)
 		return
 	}
+	adaptivemanager.Observe(managerScope, metadata, remoteConn.Chains(), rule, decision, false)
 	logMetadata(metadata, rule, remoteConn)
 
 	remoteConn = statistic.NewTCPTrackerWithDecision(remoteConn, statistic.DefaultManager, metadata, rule, int64(peekLen), 0, true, decision)

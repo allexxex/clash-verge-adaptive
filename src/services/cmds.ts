@@ -119,6 +119,33 @@ export async function takeAdaptiveRequest() {
   return commands.takeAdaptiveRequest()
 }
 
+export type AdaptivePublisherAction = 'status' | 'start' | 'stop' | 'open'
+export type AdaptivePublisherStatus =
+  | 'disabled'
+  | 'ready'
+  | 'scheduled'
+  | 'failed'
+  | 'unavailable'
+
+export async function adaptivePublisher(
+  action: AdaptivePublisherAction,
+): Promise<AdaptivePublisherStatus> {
+  try {
+    const status = await commands.adaptivePublisher(action)
+    switch (status) {
+      case 'disabled':
+      case 'ready':
+      case 'scheduled':
+      case 'failed':
+      case 'unavailable':
+        return status
+    }
+  } catch {
+    // Backend errors can contain the private management URL or credentials.
+  }
+  throw new Error('Adaptive publisher command unavailable')
+}
+
 export async function getAdaptiveSelection(profile: string) {
   const value = await commands.getAdaptiveProfilePreferences(profile)
   if (!value) return null
