@@ -18,7 +18,12 @@ concurrency:
 
 env:
   CARGO_INCREMENTAL: '0'
-  CARGO_BUILD_JOBS: '2'
+  CARGO_BUILD_JOBS: '3'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_STRIP: debuginfo
   HUSKY: '0'
   RUST_BACKTRACE: short
 
@@ -51,7 +56,6 @@ jobs:
 
   build:
     name: Package ${{ matrix.target }}
-    needs: checks
     timeout-minutes: 180
     strategy:
       fail-fast: false
@@ -128,7 +132,7 @@ jobs:
         if: matrix.native-tests
         run: |
           pnpm web:build
-          cargo test --locked -p clash-verge --lib --features split-desktop
+          cargo test --locked -p clash-verge --lib --features split-desktop -- --test-threads=1
           cargo test --locked -p clash-verge-subscription --lib
       - name: Build application and installers
         env:
