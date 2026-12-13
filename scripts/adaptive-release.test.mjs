@@ -2,6 +2,21 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { assertEquivalentMachO, binaryArchitecture, sha256, targetInfo, targets, validateManifest } from './adaptive-release.mjs'
 
+test('installed GUI may differ only by a single matching Tauri format tag', async () => {
+  const { matchesBundleStamp } = await import('./adaptive-smoke-install.mjs')
+  const expected = sha256(Buffer.from('before__TAURI_BUNDLE_TYPE_VAR_UNKafter'))
+  for (const [kind, stamp] of [['installer-exe', 'NSS'], ['installer-deb', 'DEB'], ['installer-rpm', 'RPM']]) {
+    const bytes = Buffer.from('before__TAURI_BUNDLE_TYPE_VAR_' + stamp + 'after')
+    const copy = Buffer.from(bytes)
+    assert(matchesBundleStamp(bytes, expected, kind))
+    assert.deepEqual(bytes, copy)
+    assert(!matchesBundleStamp(bytes, expected, 'installer-dmg'))
+    assert(!matchesBundleStamp(bytes, expected, stamp === 'RPM' ? 'installer-deb' : 'installer-rpm'))
+    bytes[0] ^= 1
+    assert(!matchesBundleStamp(bytes, expected, kind))
+  }
+})
+
 function sample() {
   return {
     schema: 1, target: 'aarch64-pc-windows-msvc', version: '2.6.0-adaptive.1', sourceCommit: 'a'.repeat(40),

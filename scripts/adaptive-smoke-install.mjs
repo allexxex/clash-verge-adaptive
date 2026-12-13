@@ -41,39 +41,20 @@ async function findOne(root, name) {
   requireValue(matches.length === 1, 'Expected one installed ' + name + ', found ' + matches.length)
   return matches[0]
 }
-function elfLoadImage(bytes) {
-  requireValue(bytes.length >= 64 && bytes.subarray(0, 4).equals(Buffer.from([127, 69, 76, 70])) && bytes[5] === 1, 'Unsupported installed ELF format')
-  const wide = bytes[4] === 2
-  requireValue(wide || bytes[4] === 1, 'Unsupported ELF class')
-  const integer = offset => {
-    const value = wide ? bytes.readBigUInt64LE(offset) : BigInt(bytes.readUInt32LE(offset))
-    requireValue(value <= BigInt(Number.MAX_SAFE_INTEGER), 'ELF value exceeds safe bounds')
-    return Number(value)
+// tauri-utils::platform::bundle_type reads a fixed-size format tag. Tauri
+// stamps that tag in the installation copy only. Restore just that one tag
+// in memory and verify the digest of the entire file, including all headers.
+export function matchesBundleStamp(bytes, expected, kind) {
+  const suffix = { 'installer-exe': 'NSS', 'installer-deb': 'DEB', 'installer-rpm': 'RPM' }[kind]
+  if (!suffix) return false
+  const marker = Buffer.from('__TAURI_BUNDLE_TYPE_VAR_' + suffix)
+  const restored = Buffer.from(bytes)
+  for (let offset = bytes.indexOf(marker); offset !== -1; offset = bytes.indexOf(marker, offset + 1)) {
+    restored.write('__TAURI_BUNDLE_TYPE_VAR_UNK', offset, 'ascii')
+    if (hash(restored) === expected) return true
+    marker.copy(restored, offset)
   }
-  const headerSize = wide ? 64 : 52
-  const header = Buffer.from(bytes.subarray(0, headerSize))
-  // strip can replace the section table, but must preserve the entire load image.
-  header.fill(0, wide ? 40 : 32, wide ? 48 : 36)
-  header.fill(0, wide ? 58 : 46, headerSize)
-  const offset = integer(wide ? 32 : 28)
-  const size = bytes.readUInt16LE(wide ? 54 : 42)
-  const count = bytes.readUInt16LE(wide ? 56 : 44)
-  requireValue(size === (wide ? 56 : 32) && count > 0 && offset + size * count <= bytes.length, 'Invalid ELF program header bounds')
-  const loads = []
-  for (let entry = offset; entry < offset + size * count; entry += size) {
-    if (bytes.readUInt32LE(entry) !== 1) continue
-    const start = integer(entry + (wide ? 8 : 4))
-    const length = integer(entry + (wide ? 32 : 16))
-    requireValue(start <= bytes.length && length <= bytes.length - start, 'Invalid ELF segment bounds')
-    const content = Buffer.from(bytes.subarray(start, start + length))
-    if (start === 0) {
-      requireValue(length >= headerSize, 'ELF first segment is truncated')
-      header.copy(content)
-    }
-    loads.push(hash(content))
-  }
-  requireValue(loads.length > 0, 'ELF has no load segments')
-  return JSON.stringify([header.toString('hex'), bytes.subarray(offset, offset + size * count).toString('hex'), loads])
+  return false
 }
 
 /**
@@ -106,21 +87,15 @@ export async function smokeInstall({ manifest, directory, temp, launch }) {
     requireValue(rows.length === 1 && path.basename(rows[0].name) === rows[0].name, 'Missing or unsafe artifact ' + kind)
     return path.join(candidate, rows[0].name)
   }
-  let referenceGui
-  if (linux) {
-    const reference = path.join(scratch, 'reference')
-    await fs.mkdir(reference)
-    await run('tar', ['-xzf', artifact('portable-tar.gz'), '-C', reference])
-    referenceGui = await fs.readFile(await findOne(reference, guiName))
-    requireValue(hash(referenceGui) === inventory.get(guiName).sha256, 'Portable reference GUI digest mismatch')
-  }
-  async function verifyInstalled(root) {
+  async function verifyInstalled(root, kind) {
     const files = new Map()
     for (const name of names) {
       const file = await findOne(root, name)
       const bytes = await fs.readFile(file)
       if (hash(bytes) !== inventory.get(name).sha256) {
-        requireValue(linux && name === guiName && elfLoadImage(bytes) === elfLoadImage(referenceGui), 'Installed content differs from verified candidate: ' + name)
+        requireValue(name === guiName && matchesBundleStamp(bytes, inventory.get(name).sha256, kind),
+          'Installed content differs from verified candidate: ' + kind + ' ' + name + ' ' + hash(bytes))
+        console.log('Exact GUI digest verified after restoring the Tauri format tag:', kind)
       }
       files.set(name, file)
     }
@@ -134,7 +109,7 @@ export async function smokeInstall({ manifest, directory, temp, launch }) {
       // NSIS requires the unquoted /D= destination to be the final argument.
       await run(artifact('installer-exe'), ['/S', '/D=' + install], { verbatim: true })
       uninstaller = await findOne(install, 'uninstall.exe')
-      files = await verifyInstalled(install)
+      files = await verifyInstalled(install, 'installer-exe')
       await launch(files.get(guiName))
     } finally {
       if (!uninstaller && await exists(install)) {
@@ -162,7 +137,7 @@ export async function smokeInstall({ manifest, directory, temp, launch }) {
       const app = path.join(install, appName)
       await fs.cp(path.join(mount, appName), app, { recursive: true, dereference: false })
       await run('codesign', ['--verify', '--deep', '--strict', app])
-      const files = await verifyInstalled(app)
+      const files = await verifyInstalled(app, 'installer-dmg')
       await launch(files.get(guiName))
     } finally {
       if (attached) await run('hdiutil', ['detach', mount])
@@ -181,7 +156,7 @@ export async function smokeInstall({ manifest, directory, temp, launch }) {
       const input = await fs.open(archive, 'r')
       try { await run('cpio', ['-idm', '--no-absolute-filenames'], { cwd: extracted, input: input.fd }) } finally { await input.close() }
     }
-    const files = await verifyInstalled(extracted)
+    const files = await verifyInstalled(extracted, kind)
     if (kind === 'installer-deb' && !manifest.target.startsWith('armv7-')) await launch(files.get(guiName))
   }
   return { target: manifest.target, checked: ['installer-deb', 'installer-rpm'], launched: !manifest.target.startsWith('armv7-') }
