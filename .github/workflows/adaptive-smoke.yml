@@ -101,7 +101,7 @@ jobs:
         name: Prepare the isolated desktop and package readers
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth dbus-x11 libwebkit2gtk-4.1-0 libayatana-appindicator3-1 rpm2cpio cpio
+          sudo apt-get install -y xvfb xauth xdg-utils dbus-x11 libwebkit2gtk-4.1-0 libayatana-appindicator3-1 rpm2cpio cpio
           if [[ "${{ matrix.deb-arch }}" == armhf ]]; then sudo apt-get install -y qemu-user; fi
       - name: Verify downloads, exercise the packaged core and launch both distributions
         shell: bash

@@ -33,7 +33,8 @@ for (const row of manifest.artifacts) {
   console.log(row.sha256, row.name)
 }
 
-const scratch = await fs.mkdtemp(path.join(windows ? os.tmpdir() : '/tmp', 'cva-'))
+// Tauri requires a canonical executable path. On macOS /tmp points to /private/tmp.
+const scratch = await fs.realpath(await fs.mkdtemp(path.join(windows ? os.tmpdir() : '/tmp', 'cva-')))
 const proxyPort = 17897
 const local = '127.0.0.1'
 const guiName = 'clash-verge-adaptive' + (windows ? '.exe' : '')
@@ -57,6 +58,7 @@ async function proxyOnce() {
   const token = randomUUID()
   let deliveries = 0
   const origin = http.createServer((request, response) => {
+    if (request.url === '/ready') return response.end('ready')
     deliveries++
     response.end(request.url === '/' + token ? token : 'wrong path')
   })
@@ -64,19 +66,31 @@ async function proxyOnce() {
   await once(origin, 'listening')
   try {
     const host = local + ':' + origin.address().port
-    const body = await new Promise((resolve, reject) => {
+    const viaProxy = endpoint => new Promise((resolve, reject) => {
       const request = http.get({
-        hostname: local, port: proxyPort, path: 'http://' + host + '/' + token,
+        hostname: local, port: proxyPort, path: 'http://' + host + '/' + endpoint,
         headers: { host, connection: 'close' }, agent: false, signal: AbortSignal.timeout(10000),
       }, response => {
         let data = ''
         response.on('data', chunk => { data += chunk })
-        response.on('end', () => resolve(data))
+        response.on('end', () => resolve({ status: response.statusCode, body: data }))
         response.on('error', reject)
       })
       request.on('error', reject)
     })
-    assert.equal(body, token)
+    // The listener can be bound while the tunnel is still initializing.
+    // Retry only a disposable readiness probe. Never replay the delivery assertion.
+    const deadline = Date.now() + 20000
+    for (;;) {
+      const probe = await viaProxy('ready').catch(error => ({ status: error.code }))
+      if (probe.status === 200 && probe.body === 'ready') break
+      console.log('Waiting for forwarding, readiness result:', probe.status)
+      assert(Date.now() < deadline, 'Mixed port did not become ready for forwarding')
+      await delay(450)
+    }
+    const response = await viaProxy(token)
+    assert.equal(response.status, 200)
+    assert.equal(response.body, token)
     await delay(700)
     assert.equal(deliveries, 1)
   } finally {
@@ -152,7 +166,9 @@ try {
     }
   }
   const portable = manifest.artifacts.find(row => row.kind.startsWith('portable-'))
-  execFileSync('tar', ['-xf', path.join(directory, portable.name), '-C', scratch])
+  // Git Bash tar treats a Windows drive letter as a remote archive host.
+  const tar = windows ? path.join(env.SystemRoot, 'System32', 'tar.exe') : 'tar'
+  execFileSync(tar, ['-xf', path.join(directory, portable.name), '-C', scratch])
   const paths = new Map()
   for (const row of manifest.requiredFiles) {
     const full = path.join(scratch, row.path)

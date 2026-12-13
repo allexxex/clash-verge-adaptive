@@ -58,6 +58,9 @@ let coreLog = ''
 let directRequestObserved = false
 let result
 let tunContext
+let phase = 'fixture setup'
+let activeExchange
+const proxyConnects = { direct: 0, selected: 0, health: 0, unexpected: 0 }
 
 async function windowsSnapshot() {
   assert(windowsTun, 'Windows network inspection requires the hosted-runner guard')
@@ -337,6 +340,18 @@ async function eventually(check, description, timeout = 30000) {
   throw new Error(`Timed out waiting for ${description}`)
 }
 
+async function waitForInbound(port) {
+  // The controller starts before the inbound listeners. This gap is observable
+  // under emulation, so a successful /version response is not sufficient.
+  await eventually(() => new Promise(resolve => {
+    const socket = net.createConnection({ host: '127.0.0.1', port })
+    const finish = ready => { socket.destroy(); resolve(ready) }
+    socket.once('connect', () => finish(true))
+    socket.once('error', () => finish(false))
+    socket.setTimeout(1000, () => finish(false))
+  }), 'mixed proxy listener')
+}
+
 function businessRequest(port, host, destinationPort, token, payload, address) {
   const result = new Promise((resolve, reject) => {
     const request = http.request({
@@ -417,6 +432,7 @@ try {
     const directDestination = [...directHosts].some(host => request.url === `${host}:${directPort}`)
     const selectedDestination = [...selectedHosts].some(host => request.url === `${host}:${closedPort}`)
     if (directDestination) {
+      proxyConnects.direct++
       // A late CONNECT acknowledgement must never receive the winning payload.
       losingSockets.add(socket)
       socket.once('close', () => losingSockets.delete(socket))
@@ -424,6 +440,7 @@ try {
       socket.on('data', chunk => { loserApplicationBytes += chunk.length })
       if (directRequestObserved) acknowledgeLosingProxies()
     } else if (selectedDestination) {
+      proxyConnects.selected++
       if (head.length) fixtureErrors.push('Payload arrived before CONNECT was acknowledged')
       socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       selectedApplication.emit('connection', socket)
@@ -431,8 +448,10 @@ try {
     } else if (request.url === `127.0.0.1:${closedPort}`) {
       // The fallback group's initial health check uses only this local URL.
       healthCheckConnections++
+      proxyConnects.health++
       socket.destroy()
     } else {
+      proxyConnects.unexpected++
       fixtureErrors.push(`Unexpected proxy destination ${request.url}`)
       socket.destroy()
     }
@@ -476,20 +495,33 @@ try {
     rules: ['MATCH,VERGE-ADAPTIVE'],
   }
   await fs.writeFile(configPath, JSON.stringify(configuration, null, 2))
+  phase = 'core startup'
   startCore(configPath)
   const version = await eventually(async () => {
     try { return await jsonRequest(controllerPort, '/version') } catch { return null }
   }, 'core startup')
   assert(version.capabilities?.includes('destination-aware'), 'Packaged core lacks destination-aware capability')
+  phase = 'mixed proxy startup'
+  await waitForInbound(inboundPort)
+  phase = 'loopback exchanges'
   async function checkExchange([host, destinationPort, via, decision], address) {
     const token = randomUUID()
     const payload = `application-payload-${token}`
     expected.set(token, { payload, via })
+    activeExchange = { host, via, decision, inbound: address ? 'TUN' : 'HTTP', stage: 'application delivery' }
     const completed = businessRequest(inboundPort, host, destinationPort, token, payload, address)
-    const received = await eventually(() => deliveries.get(token), 'application delivery', 15000)
+    let requestFailure
+    completed.catch(error => { requestFailure = error })
+    const received = await eventually(() => {
+      if (requestFailure) {
+        throw new Error(`Business request failed for ${host}: ${requestFailure.message}`, { cause: requestFailure })
+      }
+      return deliveries.get(token)
+    }, `application delivery for ${host}`, 15000)
     assert.equal(received.length, 1, 'Application request was delivered more than once')
     assert.equal(received[0].via, via, 'Application arrived via an unexpected path')
     assert.equal(received[0].payload, payload, 'Application payload changed')
+    activeExchange.stage = 'connection decision'
     const connection = await eventually(async () => {
       const snapshot = await jsonRequest(controllerPort, '/connections')
       return (snapshot.connections || []).find(row => row.metadata.host === host &&
@@ -502,12 +534,15 @@ try {
     assert.equal(connection.rule.toLowerCase(), 'match')
     if (address) assert.equal(connection.metadata.type.toLowerCase(), 'tun', 'Business traffic bypassed TUN')
     decisions.push({ host, via, decision, chains: connection.chains, inbound: connection.metadata.type })
+    activeExchange.stage = 'business response'
     received[0].response.writeHead(200, { Connection: 'close' }).end(`received-via-${via}`)
     assert.equal(await completed, `received-via-${via}`)
+    activeExchange.stage = 'connection cleanup'
     await eventually(async () => {
       const snapshot = await jsonRequest(controllerPort, '/connections')
       return !(snapshot.connections || []).some(row => row.id === connection.id)
     }, 'connection cleanup')
+    activeExchange = undefined
   }
   for (const test of [
     [directHost, directPort, 'DIRECT', 'race'],
@@ -516,6 +551,7 @@ try {
     [selectedHost, closedPort, 'SELECTED', 'cache'],
   ]) await checkExchange(test)
   if (windowsTun) {
+    phase = 'isolated TUN startup'
     await stopCore()
     directRequestObserved = false
     const dnsPort = await availablePort()
@@ -570,6 +606,7 @@ try {
     const fakeDirect = await fakeAddress(dnsPort, directTunHost, tunContext.prefix)
     const fakeSelected = await fakeAddress(dnsPort, selectedTunHost, tunContext.prefix)
     assert.notEqual(fakeDirect, fakeSelected)
+    phase = 'isolated TUN exchanges'
     for (const test of [
       [directTunHost, directPort, 'DIRECT', 'race'],
       [selectedTunHost, closedPort, 'SELECTED', 'race'],
@@ -578,6 +615,7 @@ try {
     ]) await checkExchange(test, test[0] === directTunHost ? fakeDirect : fakeSelected)
     assert(dnsQueries.has(directTunHost) && dnsQueries.has(selectedTunHost))
   }
+  phase = 'final fixture assertions'
   await eventually(() => losingSockets.size === 0, 'losing connection cleanup')
   const requestCount = windowsTun ? 8 : 4
   assert.equal(deliveries.size, requestCount)
@@ -599,6 +637,16 @@ try {
   }
 } catch (error) {
   console.error(error.stack || error.message)
+  // Only synthetic fixture metadata is printed: no configuration, controller
+  // credentials, request tokens or application payloads are included.
+  console.error('Fixture diagnostic output:\n' + JSON.stringify({
+    phase, activeExchange, runner: runner ? path.basename(runner) : 'native',
+    completedExchanges: decisions.length,
+    applicationDeliveries: [...deliveries.values()].reduce((count, rows) => count + rows.length, 0),
+    dnsQueries: [...dnsQueries], proxyConnects,
+    unselectedProxyAttempts: decoyAttempts, losingProxyApplicationBytes: loserApplicationBytes,
+    fixtureErrors,
+  }, null, 2))
   if (coreLog) console.error('Core diagnostic output:\n' + coreLog)
   process.exitCode = 1
 } finally {
