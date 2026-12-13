@@ -129,7 +129,28 @@ async function launch(executable, data = installedData) {
   }
 }
 
+// In the disposable VM, check upstream paths for unintended migration or removal.
+// These are synthetic files, never a user's subscription or a running upstream service.
+const sentinels = new Map()
+async function checkUpstream() {
+  for (const [file, value] of sentinels) {
+    assert.deepEqual(await fs.readdir(path.dirname(file)), [path.basename(file)])
+    assert.equal(await fs.readFile(file, 'utf8'), value)
+  }
+}
+
 try {
+  if (windows) {
+    for (const file of [
+      path.join(env.APPDATA, 'io.github.clash-verge-rev.clash-verge-rev', 'verge.yaml'),
+      path.join(env.ProgramFiles, 'Clash Verge', 'upstream-marker.txt'),
+    ]) {
+      const value = '# ' + randomUUID()
+      await fs.mkdir(path.dirname(file))
+      await fs.writeFile(file, value, { flag: 'wx' })
+      sentinels.set(file, value)
+    }
+  }
   const portable = manifest.artifacts.find(row => row.kind.startsWith('portable-'))
   execFileSync('tar', ['-xf', path.join(directory, portable.name), '-C', scratch])
   const paths = new Map()
@@ -142,10 +163,10 @@ try {
     paths.set(name, full)
   }
   const core = paths.get(coreName)
-  const runCore = extra => execFileSync(process.execPath, ['scripts/adaptive-smoke-core.mjs', core],
-    { stdio: 'inherit', timeout: 150000, env: { ...env, ...extra } })
+  const runCore = (file, extra) => execFileSync(process.execPath, ['scripts/adaptive-smoke-core.mjs', file],
+    { stdio: 'inherit', timeout: 240000, env: { ...env, ...extra } })
   const useTun = windows && info.arch === 'amd64'
-  runCore(armv7 ? { CVA_CORE_RUNNER: 'qemu-arm' } : useTun ? { CVA_WINDOWS_TUN: '1' } : {})
+  runCore(core, armv7 ? { CVA_CORE_RUNNER: 'qemu-arm' } : {})
   if (!armv7) {
     const portableRoot = path.dirname(paths.get('portable.flag'))
     const launcher = info.os === 'linux' ? path.join(portableRoot, '..', 'start.sh') : paths.get(guiName)
@@ -153,7 +174,14 @@ try {
   }
   const temp = path.join(scratch, 'installation')
   await fs.mkdir(temp)
-  const installed = await smokeInstall({ manifest, directory, temp, launch })
+  await checkUpstream()
+  const installed = await smokeInstall({ manifest, directory, temp, launch: async executable => {
+    await checkUpstream()
+    await launch(executable)
+    if (useTun) runCore(path.join(path.dirname(executable), coreName), { CVA_WINDOWS_TUN: '1' })
+    await checkUpstream()
+  } })
+  await checkUpstream()
   console.log(JSON.stringify({ target, commit, portableLaunch: !armv7, installed }))
 } finally {
   await fs.rm(scratch, { force: true, recursive: true, maxRetries: 5, retryDelay: 500 })

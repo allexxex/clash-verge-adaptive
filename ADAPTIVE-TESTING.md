@@ -36,11 +36,22 @@ Substitute a native target from the release guide on other systems. Build fronte
 
 ## Build and artifact verification
 
-Run the repository's **Adaptive cross-platform release** workflow with `publish` false. It builds all seven target architectures and their documented package formats. Windows ARM64 and Linux ARMv7 are cross-compiled. Native application tests run on Windows x64, both macOS architectures and Linux x64/ARM64.
+Run **Adaptive cross-platform release** with `target=all` and `create_draft=false`. It builds all seven target architectures and their documented package formats. Windows ARM64 and Linux ARMv7 are cross-compiled. Native application tests run on Windows x64, both macOS architectures and Linux x64/ARM64. A single-target diagnostic skips the full release checks and cannot create a draft.
 
 The packaging script records the source commit, version, executable architectures and SHA-256 values. It reopens portable archives and checks the actual application, core, GeoData and portable marker. The final workflow job independently downloads all target artifacts and checks that none are missing or mixed between source revisions.
 
-A workflow configuration is not a test result. The successful run URL, source commit and artifact hashes identify the release that was actually checked. The publish job is gated on all preceding jobs, creates a draft prerelease, uploads the verified packages, then publishes it. An upload failure leaves a draft rather than a partially published release.
+A workflow configuration is not a test result. The successful run URL, source commit and artifact hashes identify the release that was actually checked. With `create_draft=true`, the last job creates an unpublished draft and uploads the verified files. Complete package acceptance before manually publishing the draft.
+
+## Hosted package acceptance
+
+Run **Adaptive package acceptance** with the numeric release workflow run ID and `target=all`. Use a single target for diagnosis only. The workflow checks the triggering repository, workflow path, main branch, commit, target, version and hashes. It downloads the existing artifacts without rebuilding them. The Windows host running a daily client is never used for installation tests.
+
+- The packaged core runs against temporary loopback DNS, origin, HTTP CONNECT and unused proxy fixtures. A successful run requires both DIRECT and the selected proxy, race and cache decisions, exactly one delivery per request and no attempts through the unused proxy.
+- Windows x64 additionally exercises Wintun with a dedicated benchmark subnet on the hosted VM. The test checks the TUN ingress, explicitly disables TUN before exit and compares routes, adapters, DNS and system proxy settings with the baseline. Use `run_id=core` to diagnose this test directly from source. That diagnostic cannot certify a package.
+- On native runners the test launches the portable application and checks its own runtime configuration, mixed port and a loopback HTTP response. It then repeats the launch for the NSIS installation, the application copied from the DMG, or the extracted DEB. It checks NSIS uninstallation, macOS signing and the files extracted from both DEB and RPM.
+- Windows ARM64 uses a hosted ARM64 machine for package acceptance. Linux ARMv7 runs the core through QEMU user emulation and checks both Linux package payloads. It has no desktop startup test. Linux extraction does not test package manager integration. The launcher test terminates its own process tree and does not prove graceful shutdown or visual rendering.
+
+Preserve both workflow links. Verify each published file against the accepted checksums. A new binary requires a fresh acceptance run.
 
 ## Manual application acceptance
 

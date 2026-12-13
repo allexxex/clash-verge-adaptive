@@ -42,7 +42,7 @@ Packages are written to `dist-release/<target>/`. `manifest.json` records source
 
 ## GitHub Actions
 
-The only enabled workflow is `adaptive-release.yml`. Inherited upstream workflows have a `.disabled` suffix, including their Telegram, WinGet, updater and asset-cleanup jobs.
+The manual workflows are `adaptive-release.yml` and `adaptive-smoke.yml`. Inherited upstream workflows have a `.disabled` suffix, including their Telegram, WinGet, updater and asset-cleanup jobs.
 
 Run **Adaptive cross-platform release** with **create_draft** left false for verification. It runs frontend checks, existing adaptive core tests under the race detector, full backend and subscription library tests on Windows x64, both macOS architectures and Linux x64/ARM64, and all seven builds. Windows ARM64 and Linux ARMv7 are cross-compiled. Each target uploads its installers, portable archive and manifest.
 
@@ -50,7 +50,7 @@ After all targets finish, an independent job downloads and verifies the full art
 
 Run with **create_draft** true to prepare the release assets. The same gates run again. Only the final job receives `contents: write`. It creates a draft prerelease in the current repository and uploads all verified packages and `SHA256SUMS.txt`. It never makes the release public and refuses to replace an existing release version. The tag is `v<package.json version>`. It neither creates an upstream pull request nor publishes to upstream channels.
 
-Before publishing the draft manually, test its exact Windows installer in an isolated VM, including installation, normal proxy mode, TUN, and coexistence with the original client. Record the tested asset's SHA-256 and review the complete successful build matrix. Publish those same verified draft assets; rebuilding creates a new candidate that needs validation again.
+Before manually publishing the draft, run **Adaptive package acceptance** with the full build's run ID and `target=all`. See the [test procedure](../ADAPTIVE-TESTING.md) for per-platform coverage and gaps. Test the exact Windows installer in an isolated VM, including installation, normal proxy mode, TUN, and coexistence with the original client. Record the tested asset's SHA-256 and review the complete successful build matrix. Publish those same verified draft assets. Rebuilding creates a new candidate that needs validation again.
 
 A green workflow establishes the specific tests and builds above. It does not establish live TUN behavior on every target, compatibility with every proxy subscription, or better Internet performance.
 
