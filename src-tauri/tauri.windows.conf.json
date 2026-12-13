@@ -8,8 +8,7 @@
       "digestAlgorithm": "sha256",
       "timestampUrl": "",
       "webviewInstallMode": {
-        "type": "embedBootstrapper",
-        "silent": true
+        "type": "embedBootstrapper"
       },
       "nsis": {
         "displayLanguageSelector": true,

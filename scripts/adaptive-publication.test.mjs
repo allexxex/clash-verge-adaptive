@@ -18,6 +18,17 @@ test('the public release has the complete Windows, macOS and Linux distribution 
   assert.throws(() => extraName('i686-pc-windows-msvc', '0.1.0'))
 })
 
+test('the WebView2 fixed-runtime overlay does not inherit bootstrapper-only options', async () => {
+  const load = async name => JSON.parse(await readFile(new URL('../src-tauri/' + name, import.meta.url)))
+  const base = (await load('tauri.conf.json')).bundle?.windows?.webviewInstallMode
+  const windows = (await load('tauri.windows.conf.json')).bundle.windows.webviewInstallMode
+  const standard = { ...base, ...windows }
+  // Tauri deep-merges --config. Leave silent at its default (true) in the standard build.
+  assert.deepEqual(standard, { type: 'embedBootstrapper' })
+  const fixed = { type: 'fixedRuntime', path: 'WebView2' }
+  assert.deepEqual({ ...standard, ...fixed }, fixed)
+})
+
 test('a standard installer or wrong Microsoft runtime cannot stand in for a fixed installer', async () => {
   const lock = JSON.parse(await readFile(new URL('./adaptive-webview2.json', import.meta.url)))
   const target = 'aarch64-pc-windows-msvc'
