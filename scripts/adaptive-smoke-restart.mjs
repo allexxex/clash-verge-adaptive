@@ -148,6 +148,7 @@ export async function smokeDesktopRestart({ data, launch, proxyPort }) {
       let attempt = 0
       for (;;) {
         const started = Date.now()
+        const beforeQueries = queries
         const decision = await exchange(warmup)
         if (attempt++ < 3 || decision !== 'fallback' || Date.now() >= deadline) {
           console.log('Portable readiness', JSON.stringify({
@@ -157,8 +158,13 @@ export async function smokeDesktopRestart({ data, launch, proxyPort }) {
           }))
         }
         if (decision === 'cache' || decision === 'disk-cache') break
-        if (decision === 'race') learned = true
-        else assert.equal(decision, 'fallback')
+        if (decision === 'race') {
+          learned = true
+        } else {
+          assert.equal(decision, 'fallback')
+          assert(!learned, 'Lost a learned preference while waiting for readiness')
+          assert.equal(queries, beforeQueries, 'Cold fallback attempted direct DNS')
+        }
         assert(Date.now() < deadline, 'No stable network identity observed')
         await delay(250)
       }

@@ -235,6 +235,77 @@ func TestDestinationUnknownProofAndRecovery(t *testing.T) {
 	}
 }
 
+// Cover the transition seen when the system gateway query takes longer than
+// the first connection can wait. The selected proxy is the only safe exit
+// until a stable network and a fresh forwarding proof are both available.
+func TestDestinationColdIdentityGuardsFirstConnection(t *testing.T) {
+	cert := httptest.NewTLSServer(nil)
+	defer cert.Close()
+	if err := ca.AddCertificate(string(cert.Certificate().Raw)); err != nil {
+		t.Fatal(err)
+	}
+	defer ca.ResetCertificate()
+	var checks atomic.Int32
+	node := &destinationTestProxy{name: "selected"}
+	node.dial = func(_ context.Context, m *C.Metadata) (C.Conn, error) {
+		if m.Host != "example.com" {
+			return destinationTestConn(node), nil
+		}
+		checks.Add(1)
+		app, peer := net.Pipe()
+		go func() {
+			defer peer.Close()
+			_ = peer.SetDeadline(time.Now().Add(time.Second))
+			secure := tls.Server(peer, cert.TLS)
+			if err := secure.Handshake(); err != nil {
+				return
+			}
+			buf := make([]byte, 1)
+			_, _ = secure.Read(buf)
+		}()
+		return outbound.NewConn(app, node), nil
+	}
+	direct := &destinationProbeProxy{kind: C.Direct}
+	direct.name = "DIRECT"
+	direct.dial = func(context.Context, *C.Metadata) (C.Conn, error) {
+		return nil, errors.New("synthetic no direct route")
+	}
+	f := destinationTestGroup(t, direct, node, true)
+	f.destination.checkHost = "example.com"
+	var cold destinationNetworkCache
+	gate := make(chan struct{})
+	read := func() (string, bool) {
+		<-gate
+		return "fixture-active", true
+	}
+	f.destination.network = func() (string, bool) { return cold.scope(time.Now(), read, destinationNetworkWait) }
+	m := &C.Metadata{Host: "desktop-warmup.smoke.test", DstPort: 8080}
+	ctx := context.Background()
+	conn, why := f.DialDestinationWithDecision(ctx, m)
+	close(gate)
+	if conn != nil || why != "fallback" || f.Now() != "selected" || direct.calls.Load() != 0 || checks.Load() != 0 {
+		t.Fatalf("cold network was not guarded: %s", why)
+	}
+	c, err := f.DialContext(ctx, m.Clone())
+	if err != nil || c == nil || direct.calls.Load() != 0 || node.calls.Load() != 1 {
+		t.Fatalf("fallback route %v", err)
+	}
+	_ = c.Close()
+	if _, ok := cold.scope(time.Now(), read, time.Second); !ok {
+		t.Fatal("missing new identity")
+	}
+	for _, expected := range []string{"race", "cache"} {
+		c, why := f.DialDestinationWithDecision(ctx, m.Clone())
+		if c == nil || why != expected || c.Chains().String() != "test[selected]" {
+			t.Fatalf("when network ready, got %s, expected %s", why, expected)
+		}
+		_ = c.Close()
+	}
+	if checks.Load() != 1 {
+		t.Fatalf("expected one verified TLS probe, got %d", checks.Load())
+	}
+}
+
 func TestDestinationWriteBacklog(t *testing.T) {
 	w := historyWrites{pending: make(map[[32]byte]destinationHistoryUpdate)}
 	q := make(chan destinationHistoryUpdate, 1)
