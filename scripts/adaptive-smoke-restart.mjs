@@ -1,0 +1,125 @@
+// Runs only inside the disposable portable-package acceptance environment.
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import dgram from 'node:dgram'
+import { once } from 'node:events'
+import fs from 'node:fs/promises'
+import http from 'node:http'
+import net from 'node:net'
+import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+
+const local = '127.0.0.1'
+const host = 'desktop-restart.smoke.test'
+
+export async function smokeDesktopRestart({ data, launch, proxyPort }) {
+  assert(process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted')
+  assert.equal(process.env.ADAPTIVE_INSTALL_SMOKE, '1')
+  assert.equal(path.basename(data), 'data')
+  await fs.access(path.join(data, '..', 'portable.flag'))
+  const secret = randomUUID()
+  const listener = net.createServer()
+  const dns = dgram.createSocket('udp4')
+  const proxy = http.createServer()
+  const sockets = new Set()
+  const deliveries = []
+  let queries = 0
+  // A local resolver keeps direct-path lookups inside this fixture.
+  dns.on('message', (query, from) => {
+    if (query.length < 12) return
+    queries++
+    const answer = Buffer.from(query)
+    answer.writeUInt16BE(0x8183, 2)
+    dns.send(answer, from.port, from.address)
+  })
+  proxy.on('connect', (request, socket, head) => {
+    if (request.url !== host + ':8080' || head.length) return socket.destroy()
+    sockets.add(socket)
+    socket.once('close', () => sockets.delete(socket))
+    socket.on('error', () => socket.destroy())
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+    socket.once('data', payload => {
+      deliveries.push(payload.toString())
+      socket.write(payload)
+    })
+  })
+  try {
+    listener.listen(0, local)
+    await once(listener, 'listening')
+    const controller = local + ':' + listener.address().port
+    dns.bind(0, local)
+    await once(dns, 'listening')
+    proxy.listen(0, local)
+    await once(proxy, 'listening')
+    const save = (file, value) => fs.writeFile(path.join(data, file), JSON.stringify(value))
+    await fs.mkdir(path.join(data, 'profiles'), { recursive: true })
+    await save('profiles/lab.yaml', {
+      proxies: [{ name: 'Fixture', type: 'http', server: local, port: proxy.address().port }],
+      rules: ['MATCH,REJECT'],
+    })
+    await save('profiles.yaml', {
+      current: 'lab', items: [{ uid: 'lab', type: 'local', name: 'Lab', file: 'lab.yaml' }],
+    })
+    await save('verge.yaml', {
+      enable_external_controller: true, enable_system_proxy: false, enable_tun_mode: false,
+      enable_dns_settings: true, enable_auto_launch: false, enable_proxy_guard: false,
+      enable_global_hotkey: false, auto_check_update: false,
+    })
+    const resolver = 'udp://' + local + ':' + dns.address().port
+    await save('dns_config.yaml', {
+      dns: { enable: true, ipv6: false, 'default-nameserver': [resolver], nameserver: [resolver] },
+    })
+    await save('config.yaml', {
+      mode: 'adaptive', 'mixed-port': proxyPort, 'external-controller': controller, secret,
+      ipv6: false, 'allow-lan': false, tun: { enable: false },
+      'verge-adaptive': { profile: 'lab', node: 'Fixture', probe: false, pin: false, persist: true, network: 'lab' },
+    })
+    listener.close()
+    await once(listener, 'close')
+    const api = async (route, method = 'GET') => {
+      const result = await fetch('http://' + controller + route, {
+        method, headers: { Authorization: 'Bearer ' + secret }, signal: AbortSignal.timeout(5000),
+      })
+      assert(result.ok, 'Test controller ' + route + ' returned ' + result.status)
+      return result.status === 204 ? null : result.json()
+    }
+    let scope
+    const exercise = expected => async runtime => {
+      const current = runtime.match(/destination-network:\s*['"]?(verge-v1-[a-f0-9]{64})/)?.[1]
+      assert(current && /destination-network-auto:\s*true/.test(runtime), 'Saved adaptive settings were not applied')
+      assert(runtime.includes(resolver), 'Local test resolver is missing')
+      if (scope) assert.equal(current, scope, 'Scope changed after desktop restart')
+      scope = current
+      await delay(1200)
+      const connection = http.request({
+        method: 'CONNECT', hostname: local, port: proxyPort, path: host + ':8080',
+        headers: { host: host + ':8080' }, agent: false, signal: AbortSignal.timeout(10000),
+      })
+      const connected = once(connection, 'connect')
+      connection.end()
+      const [response, socket] = await connected
+      try {
+        assert.equal(response.statusCode, 200)
+        const token = randomUUID()
+        const echoed = once(socket, 'data', { signal: AbortSignal.timeout(10000) })
+        socket.write(token)
+        assert.equal((await echoed)[0].toString(), token)
+        assert.deepEqual(deliveries.splice(0), [token])
+        const rows = (await api('/connections')).connections.filter(row => row.metadata.host === host)
+        assert.equal(rows.length, 1)
+        assert.equal(rows[0].destinationDecision, expected)
+        assert.deepEqual(rows[0].chains.toSorted(), ['Fixture', 'VERGE-ADAPTIVE'])
+        await api('/cache/destination/sync', 'POST')
+      } finally { socket.destroy() }
+      console.log('Portable desktop persisted selection and reported', expected)
+    }
+    await launch(exercise('race'))
+    assert(queries > 0, 'Direct path did not consult the local test resolver')
+    await launch(exercise('disk-cache'))
+  } finally {
+    if (listener.listening) listener.close()
+    for (const socket of sockets) socket.destroy()
+    proxy.close()
+    dns.close()
+  }
+}

@@ -11,6 +11,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { binaryArchitecture, sha256, targetInfo, validateManifest } from './adaptive-release.mjs'
 import { smokeInstall } from './adaptive-smoke-install.mjs'
+import { smokeDesktopRestart } from './adaptive-smoke-restart.mjs'
 
 const env = process.env
 assert(env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' &&
@@ -99,10 +100,10 @@ async function proxyOnce() {
   }
 }
 
-async function launch(executable, data = installedData) {
+async function launch(executable, data = installedData, probe) {
   assert.equal(await listening(), false, 'Mixed port was already occupied')
   const runtime = path.join(data, 'clash-verge.yaml')
-  await assert.rejects(fs.stat(runtime), { code: 'ENOENT' })
+  if (!probe) await assert.rejects(fs.stat(runtime), { code: 'ENOENT' })
   const app = spawn(executable, [], {
     cwd: path.dirname(executable), detached: !windows, stdio: ['ignore', 'inherit', 'inherit'],
   })
@@ -118,9 +119,10 @@ async function launch(executable, data = installedData) {
     }
     const text = await fs.readFile(runtime, 'utf8')
     assert.match(text, /^mixed-port:\s*17897\s*$/m)
-    await proxyOnce()
+    if (probe) await probe(text)
+    else await proxyOnce()
     alive()
-    console.log('GUI stayed running and delivered one loopback request via its own mixed port.', data)
+    if (!probe) console.log('GUI stayed running and delivered one loopback request via its own mixed port.', data)
   } catch (error) {
     const log = await fs.readFile(path.join(data, 'logs/latest.log'), 'utf8').catch(() => '')
     console.error(log.split('\n').filter(line => /error|warn|fail/i.test(line) && !/secret|token|password/i.test(line))
@@ -186,7 +188,9 @@ try {
   if (!armv7) {
     const portableRoot = path.dirname(paths.get('portable.flag'))
     const launcher = info.os === 'linux' ? path.join(portableRoot, '..', 'start.sh') : paths.get(guiName)
-    await launch(launcher, path.join(portableRoot, 'data'))
+    const data = path.join(portableRoot, 'data')
+    await launch(launcher, data)
+    await smokeDesktopRestart({ data, proxyPort, launch: probe => launch(launcher, data, probe) })
     if (windows) {
       const override = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
         String.raw`Test-Path -LiteralPath 'HKCU:\Software\Classes\clash-verge-adaptive'`], { encoding: 'utf8' })
