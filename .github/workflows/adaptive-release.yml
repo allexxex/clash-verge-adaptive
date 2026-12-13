@@ -3,6 +3,11 @@ name: Adaptive cross-platform release
 on:
   workflow_dispatch:
     inputs:
+      target:
+        description: Rust target for an isolated build, or all for a release
+        type: string
+        required: true
+        default: all
       create_draft:
         description: Create a draft prerelease after verification; never publish automatically
         required: true
@@ -13,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: adaptive-release-${{ github.ref }}
+  group: adaptive-release-${{ github.ref }}-${{ inputs.target }}
   cancel-in-progress: false
 
 env:
@@ -28,7 +33,23 @@ env:
   RUST_BACKTRACE: short
 
 jobs:
+  plan:
+    runs-on: ubuntu-22.04
+    outputs:
+      rows: ${{ steps.targets.outputs.rows }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Select targets
+        id: targets
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          rows=$(jq -c --arg t "$TARGET" '[.[] | select($t == "all" or .target == $t)]' .github/adaptive-targets.json)
+          test "$rows" != '[]'
+          echo "rows=$rows" >> "$GITHUB_OUTPUT"
+
   checks:
+    if: inputs.target == 'all'
     name: Source tests
     runs-on: ubuntu-22.04
     timeout-minutes: 45
@@ -55,35 +76,13 @@ jobs:
         run: go test -mod=readonly -tags with_gvisor -race -count=1 ./adapter/outboundgroup ./dns ./tunnel -run 'Destination|Locality'
 
   build:
+    needs: plan
     name: Package ${{ matrix.target }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            native-tests: true
-          - os: windows-latest
-            target: aarch64-pc-windows-msvc
-            native-tests: false
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            native-tests: true
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            native-tests: true
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            native-tests: true
-          - os: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
-            native-tests: true
-          - os: ubuntu-22.04
-            target: armv7-unknown-linux-gnueabihf
-            native-tests: false
-            deb-arch: armhf
-            gcc-arch: arm-linux-gnueabihf
+        include: ${{ fromJSON(needs.plan.outputs.rows) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -115,13 +114,17 @@ jobs:
           DEB_ARCH: ${{ matrix.deb-arch }}
           GCC_ARCH: ${{ matrix.gcc-arch }}
         run: |
-          sudo sed -i -E 's/^deb (http|https)/deb [arch=amd64] \1/' /etc/apt/sources.list
-          printf 'deb [arch=%s] http://ports.ubuntu.com/ubuntu-ports jammy main universe multiverse restricted\n' "$DEB_ARCH" | sudo tee /etc/apt/sources.list.d/adaptive-cross.list
-          printf 'deb [arch=%s] http://ports.ubuntu.com/ubuntu-ports jammy-updates main universe multiverse restricted\n' "$DEB_ARCH" | sudo tee -a /etc/apt/sources.list.d/adaptive-cross.list
-          printf 'deb [arch=%s] http://ports.ubuntu.com/ubuntu-ports jammy-security main universe multiverse restricted\n' "$DEB_ARCH" | sudo tee -a /etc/apt/sources.list.d/adaptive-cross.list
+          # A hosted image may have deb822 or mirror entries outside sources.list.
+          # Use an explicit split index so the amd64 mirror never receives armhf queries.
+          sources="$RUNNER_TEMP/adaptive-cross.list"
+          for suite in jammy jammy-updates jammy-security; do
+            echo "deb [arch=amd64] https://archive.ubuntu.com/ubuntu $suite main universe multiverse restricted"
+            echo "deb [arch=$DEB_ARCH] https://ports.ubuntu.com/ubuntu-ports $suite main universe multiverse restricted"
+          done > "$sources"
+          apt=(sudo apt-get -o "Dir::Etc::sourcelist=$sources" -o 'Dir::Etc::sourceparts=-' -o Acquire::Retries=3)
           sudo dpkg --add-architecture "$DEB_ARCH"
-          sudo apt-get update
-          sudo apt-get install -y "gcc-$GCC_ARCH" "g++-$GCC_ARCH" "libwebkit2gtk-4.1-dev:$DEB_ARCH" "libayatana-appindicator3-dev:$DEB_ARCH" "librsvg2-dev:$DEB_ARCH" "libssl-dev:$DEB_ARCH"
+          "${apt[@]}" update
+          "${apt[@]}" install -y "gcc-$GCC_ARCH" "g++-$GCC_ARCH" "libwebkit2gtk-4.1-dev:$DEB_ARCH" "libayatana-appindicator3-dev:$DEB_ARCH" "librsvg2-dev:$DEB_ARCH" "libssl-dev:$DEB_ARCH"
           echo "PKG_CONFIG_ALLOW_CROSS=1" >> "$GITHUB_ENV"
           echo "PKG_CONFIG_SYSROOT_DIR=/" >> "$GITHUB_ENV"
           echo "PKG_CONFIG_LIBDIR=/usr/lib/$GCC_ARCH/pkgconfig:/usr/share/pkgconfig" >> "$GITHUB_ENV"
@@ -129,7 +132,7 @@ jobs:
       - name: Compile the included adaptive core and verify resources
         run: node scripts/adaptive-release.mjs prepare ${{ matrix.target }}
       - name: Native backend and subscription tests
-        if: matrix.native-tests
+        if: matrix.native
         run: |
           pnpm web:build
           cargo test --locked -p clash-verge --lib --features split-desktop -- --test-threads=1
@@ -148,6 +151,7 @@ jobs:
           retention-days: 14
 
   verify:
+    if: inputs.target == 'all'
     name: Verify complete release
     needs: [checks, build]
     runs-on: ubuntu-22.04
@@ -173,7 +177,7 @@ jobs:
 
   draft:
     name: Prepare verified draft prerelease
-    if: inputs.create_draft
+    if: inputs.target == 'all' && inputs.create_draft
     needs: [checks, build, verify]
     runs-on: ubuntu-22.04
     timeout-minutes: 15

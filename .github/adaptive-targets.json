@@ -1,0 +1,9 @@
+[
+  {"target": "x86_64-pc-windows-msvc", "os": "windows-latest", "testOS": "windows-latest", "native": true},
+  {"target": "aarch64-pc-windows-msvc", "os": "windows-latest", "testOS": "windows-11-arm", "native": false},
+  {"target": "aarch64-apple-darwin", "os": "macos-latest", "testOS": "macos-latest", "native": true},
+  {"target": "x86_64-apple-darwin", "os": "macos-15-intel", "testOS": "macos-15-intel", "native": true},
+  {"target": "x86_64-unknown-linux-gnu", "os": "ubuntu-22.04", "testOS": "ubuntu-22.04", "native": true},
+  {"target": "aarch64-unknown-linux-gnu", "os": "ubuntu-22.04-arm", "testOS": "ubuntu-22.04-arm", "native": true},
+  {"target": "armv7-unknown-linux-gnueabihf", "os": "ubuntu-22.04", "testOS": "ubuntu-22.04", "native": false, "deb-arch": "armhf", "gcc-arch": "arm-linux-gnueabihf"}
+]
