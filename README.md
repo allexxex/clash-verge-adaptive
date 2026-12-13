@@ -6,13 +6,15 @@ A community fork of [Clash Verge Rev](https://github.com/clash-verge-rev/clash-v
 
 ## Adaptive rule subscriptions
 
-The optional [Cloudflare Worker](cloudflare/README.md) and [self-hosted Go origin](docs/RULE-PUBLISHING.md) serve only routing decisions. Keep your existing node subscription and manually selected exit on each device. The learning desktop publishes a snapshot after local approval. Clients can poll the same private rule links for updates. Do not share read URLs or use a desktop's direct exceptions on an unrelated network.
+The optional [adaptive subscription website](https://github.com/allexxex/adaptive-subscription) is a separate project with its own releases. It serves routing decisions through private subscription URLs and supports separate user accounts. The [self-hosted Go origin](docs/RULE-PUBLISHING.md) remains a single-publisher alternative. Keep your existing node subscription and manually selected exit on each device. The learning desktop publishes a snapshot after local approval. Clients can poll the same private rule links for updates. Do not share read URLs or use a desktop's direct exceptions on an unrelated network.
 
 For the Windows rules edition, extract the portable package into a private directory. Run the included publishing enable script, start Adaptive, enable persistent learning and open `rule-publisher/admin.url`. Bind the active environment before publishing. [Rebuild instructions](docs/RULES-REBUILD.md) cover the desktop and core separately. The Shadowrocket configuration has syntax and HTTP coverage only. Actual iOS behavior still requires device testing.
 
 ## Downloads
 
 [Releases](https://github.com/allexxex/clash-verge-adaptive/releases) contains published packages. A successful build alone does not establish that an operating system, proxy protocol or Internet service works correctly. Read each release's test results and limitations before upgrading.
+
+The [Windows rule manager](https://github.com/allexxex/adaptive-rule-manager) and [subscription website](https://github.com/allexxex/adaptive-subscription) have separate repositories and downloads. The manager connects to a compatible local Adaptive core; the website receives the desktop publisher's rule snapshots. Neither project bundles a second Clash installation.
 
 See the [build and release guide](docs/BUILD-AND-RELEASE.md), [test procedure](ADAPTIVE-TESTING.md) and [bundled data notices](docs/BUILD-RESOURCE-NOTICES.md).
 

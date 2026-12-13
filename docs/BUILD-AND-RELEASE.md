@@ -1,6 +1,6 @@
 # Building and publishing Clash Verge Adaptive
 
-This repository contains the complete application and its modified Mihomo source in `core/`. It is an experimental downstream distribution. It does not use a stock downloaded Mihomo core. The optional [rule publisher](RULE-PUBLISHING.md) produces Mihomo rule providers and a Shadowrocket remote configuration. See [Cloudflare hosting](../cloudflare/README.md) and the [Windows portable rebuild](RULES-REBUILD.md).
+This repository contains the complete application and its modified Mihomo source in `core/`. It is an experimental downstream distribution. It does not use a stock downloaded Mihomo core. The optional [rule publisher](RULE-PUBLISHING.md) produces Mihomo rule providers and a Shadowrocket remote configuration. The [Cloudflare website](https://github.com/allexxex/adaptive-subscription) and [Windows rule manager](https://github.com/allexxex/adaptive-rule-manager) are built and released from their own repositories. See the [Windows portable rebuild](RULES-REBUILD.md) for this client.
 
 See the repository's [test procedure](https://github.com/allexxex/clash-verge-adaptive/blob/main/ADAPTIVE-TESTING.md) for source checks, artifact verification and manual application acceptance. The earlier Windows VM results apply only to their original package.
 

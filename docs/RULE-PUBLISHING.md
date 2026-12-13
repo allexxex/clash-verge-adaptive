@@ -12,6 +12,12 @@ This opt-in bridge mirrors committed Adaptive TCP MATCH decisions into a private
 
 ## Delivery
 
+The multi-account [adaptive subscription website](https://github.com/allexxex/adaptive-subscription) is deployed separately. An administrator creates an account for each publisher. Sign in, reveal that account's keys with its password, and enter the website origin plus its write and read keys into the local publisher. Bind the active scope before enabling uploads. Each account has independent rules and versions. A read URL authorizes downloads; keep it private.
+
+Rules and subscription keys do not expire automatically. Website login sessions and unused activation codes have their own expiry for account security. The website stores the preferred upload interval as a setting: apply that value in the desktop publisher as well. Upload scheduling runs on the desktop; consuming clients independently poll their subscriptions. The website cannot upload new learned rules while the desktop is off. Download or merge the Mihomo example after changing the consumer interval; set Shadowrocket's refresh interval on the phone.
+
+The following Go origin is the legacy single-publisher hosting option. It does not provide the website's account system.
+
 Run `rule-site -init https://rules.example.org` once in a private service directory and `rule-site` to serve the saved configuration. Route HTTPS traffic to 127.0.0.1:18687. Preserve Authorization, ETag and X-Read-Hash. Disable path logging, analytics and intermediate caching. Protect the plaintext configuration. Use a single writer per deployment. Non-Windows state is private to the owner by permissions and is unencrypted. Windows state requires the same DPAPI identity.
 
 The publisher reads `GET /v1/rules` and conditionally writes `PUT /v1/rules` using a distinct write token. A canonical snapshot contains a salted scope identifier, version, sorted exact host/port/path decisions, count and SHA-256 integrity digest. This digest detects incomplete data. Authentication relies on TLS and the write credential. Reordered, conflicting and invalid snapshots fail closed. A complete render plus durable replacement precedes the in-memory swap. Replays are idempotent. A lost acknowledgement is reconciled against the next GET. On failure the client reports an error and scheduled operation retries at the configured interval. Manual mode permits explicit retry.
