@@ -32,11 +32,13 @@ The separately distributed [Windows rule manager](https://github.com/allexxex/ad
 
 ## Importing an existing provider subscription
 
-After the first successful upload, sign in to the website and open **规则订阅 → 导入原机场订阅**. Enter the provider's HTTPS subscription URL, set the node refresh period and download the complete Mihomo YAML file. The browser constructs this file locally. The file contains the original subscription URL and private read links. The website does not need the provider URL or the node credentials.
+**Hosted feed (website 0.4 or later).** Open **我的订阅**, enter the original HTTPS subscription link and select **生成订阅**. The site stores the address encrypted and fetches the provider's nodes when a client refreshes. Use a trusted deployment and keep the link and QR code private. Before the first desktop upload the feed contains the provider's nodes and built-in protections. Select Clash or sing-box for a remote profile. Shadowrocket needs both **1 节点订阅** and **2 远程规则**. Keep the original provider subscription on the learning desktop.
+
+**Local export.** To keep the provider address on the receiving device, open **我的订阅 → 本地导出、单独规则与桌面密钥**. Enter the provider's HTTPS URL in the local export section, select the node refresh period and download the complete Mihomo YAML file. The browser constructs this file locally. It contains the provider address and private read links. Use it after the first successful rule upload.
 
 On the consuming device, import the file as a new local profile, use rule mode and select a node in **手选代理组**. The client refreshes the original node list and two rule providers on their respective schedules. The first choice is REJECT so a missing selection does not silently choose the first provider node. The generated file imports nodes and supplies a new routing policy. To retain an existing profile's DNS, scripts and routing policies, use the merge fragment instead. Keep the original learning profile on the publishing computer.
 
-Shadowrocket uses separate entries for the original node subscription and remote rules. The website offers both import actions. Select a node and set the remote configuration update interval in Shadowrocket. Device-specific import and background polling still require an iOS test.
+With local export, Shadowrocket uses separate entries for the original node subscription and remote rules. The website offers both import actions. Select a node and set the remote configuration update interval in Shadowrocket. Device-specific import and background polling still require an iOS test.
 
 ## Display-only sync status (0.1.1)
 
