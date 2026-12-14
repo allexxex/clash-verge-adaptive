@@ -119,7 +119,7 @@ async function finalize(layout, version, dest, create) {
   }
   const feed = path.join(dest, 'latest.json')
   if (create) {
-    const notes = 'Clash Verge Adaptive ' + version + ' · 支持在独立展示节点查看同步用户 ID 和最近成功时间。接入方式见 GitHub Release。'
+    const notes = 'Clash Verge Adaptive ' + version + ' · 支持自适应节点测速，修复直连 Workers 同步超时。使用方法见 GitHub Release。'
     const data = { version, notes, pub_date: new Date().toISOString(), platforms }
     await fs.writeFile(feed, JSON.stringify(data, null, 2) + '\n', { flag: 'wx' })
   }

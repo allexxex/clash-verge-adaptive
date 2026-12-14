@@ -291,7 +291,7 @@
     }
     if (siteChanged) hideLinks()
     const matched = scoped()
-    text('metric-status', next.status || '暂无状态')
+    text('metric-status', next.error && next.enabled && matched ? '上次同步未成功' : next.status || '暂无状态')
     text(
       'metric-enabled',
       next.enabled
@@ -351,7 +351,9 @@
       'site-help',
       next.local
         ? '当前使用内置本机网站，仅供本机验收，手机不能通过自己的 127.0.0.1 访问这台电脑。'
-        : '当前使用你配置的远程网站。发布内容包含域名；读写密钥和访问链接需要保密。',
+        : next.workerFallback
+          ? '先直连站点。若 HTTPS 连接无法建立，会尝试当前已授权的手选节点。节点可以看到站点域名，密钥与规则使用 HTTPS 加密。'
+          : '当前使用你配置的远程网站。发布内容包含域名；读写密钥和访问链接需要保密。',
     )
     text(
       'access-details',

@@ -21,6 +21,11 @@
        scripts-workflow/group_platforms.sh regroups, --check verifies
      HTML comments are stripped by the update dialog's sanitizer and hidden on
      GitHub, so they never reach users. -->
+## v0.1.2
+
+- 新增自适应节点单独测速与全部测速，测试时保留手选节点
+- 修复直连 Cloudflare Workers 站点超时导致规则无法同步
+
 ## v0.1.1
 
 <details>

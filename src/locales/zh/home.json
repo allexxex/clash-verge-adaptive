@@ -177,6 +177,14 @@
       "actionFailed": "未能确认操作结果，请刷新状态后重试。"
     },
     "adaptiveRouting": {
+      "advanced": "网络标签与学习说明",
+      "testAll": "全部测速",
+      "testing": "测速中…",
+      "untested": "测速",
+      "timeout": "超时",
+      "error": "失败",
+      "testNode": "测试 {{name}} 的延迟",
+      "latencyHelp": "点击节点右侧测速，结果为连接延迟。测速不会切换节点。",
       "none": "请选择节点",
       "probeOptIn": "允许额外 TLS 探测",
       "probeDetails": "自适应会从 443 端口的 TLS 和 QUIC 握手中识别可见域名。Hysteria2、VMess 和 VLESS 会对未固定的域名分别尝试直连和代理 TLS 握手（TCP 443）。两条路径都可能看到域名，业务数据只发往最终出口。在这些节点间切换时，授权继续生效。",

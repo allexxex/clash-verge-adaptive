@@ -105,6 +105,7 @@ export interface TranslationResources {
           title: string
         }
         adaptiveRouting: {
+          advanced: string
           available: string
           blocked: string
           cancel: string
@@ -114,6 +115,7 @@ export interface TranslationResources {
           close: string
           empty: string
           enable: string
+          error: string
           export: string
           exportOnly: string
           forwardingFailureDetails: string
@@ -128,6 +130,7 @@ export interface TranslationResources {
             unsupportedProtocol: string
             unsupportedTransport: string
           }
+          latencyHelp: string
           live: string
           loading: string
           locate: string
@@ -162,8 +165,13 @@ export interface TranslationResources {
           settingsLoading: string
           snapshot: string
           switch: string
+          testAll: string
+          testing: string
+          testNode: string
+          timeout: string
           title: string
           unavailable: string
+          untested: string
         }
         clashInfo: {
           fields: {

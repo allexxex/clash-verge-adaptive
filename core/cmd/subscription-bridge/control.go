@@ -155,6 +155,7 @@ func (c *controller) start(explicit bool) error {
 	if err != nil {
 		return err
 	}
+	p.SetWorkerDialer(tunnel.DialAdaptivePublisher)
 	origin, err := p.LocalSite(filepath.Join(c.dir, "site.bin"))
 	if err != nil {
 		return err

@@ -177,6 +177,14 @@
       "actionFailed": "The operation could not be confirmed. Refresh the status and try again."
     },
     "adaptiveRouting": {
+      "advanced": "Network label and learning details",
+      "testAll": "Test all",
+      "testing": "Testing…",
+      "untested": "Test",
+      "timeout": "Timeout",
+      "error": "Failed",
+      "testNode": "Test latency for {{name}}",
+      "latencyHelp": "Test connection latency on the right without switching nodes.",
       "none": "Select a node",
       "probeOptIn": "Allow additional TLS probes",
       "probeDetails": "Adaptive reads visible hostnames from TLS and QUIC handshakes on port 443. Hysteria2, VMess and VLESS can try separate TLS handshakes for unpinned domains on TCP port 443. Both paths may see the domain. Only the winning path carries application data. This also applies when switching between these nodes.",

@@ -23,6 +23,7 @@ const state = vi.hoisted(() => ({
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }))
+vi.mock('@/hooks/use-verge', () => ({ useVerge: () => ({}) }))
 vi.mock('@/hooks/use-profiles', () => ({
   useProfiles: () => ({ current: { uid: state.profile } }),
 }))
@@ -172,4 +173,14 @@ it('keeps selection disabled when reading settings fails', () => {
   expect(persistenceInput(html)).toBeUndefined()
   expect(nodeButton(html)).toBeUndefined()
   expect(html).toContain('home.components.clashMode.errors.communication')
+})
+
+it('offers per-node and batch latency checks separately from selection', () => {
+  state.saved = saved('A', true, 0)
+  const html = render()
+  expect(html).toContain('data-adaptive-action="test-all"')
+  expect(html).toMatch(
+    /data-adaptive-node="selected"[\s\S]*?<\/button>[\s\S]*?<button[^>]*data-adaptive-action="test-node"/,
+  )
+  expect(html).toContain('home.components.adaptiveRouting.untested')
 })

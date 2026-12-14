@@ -88,6 +88,7 @@ type Publisher struct {
 	scope              func() string
 	data               database
 	client             *http.Client
+	dialWorker         workerDialer
 	count              int
 	pending, stored    uint64
 	saveErr, remoteErr string
@@ -588,6 +589,7 @@ func (p *Publisher) state(includeRows bool) map[string]any {
 		state["syncedAt"] = d.SyncedAt
 	}
 	if includeRows {
+		state["workerFallback"] = p.dialWorker != nil && workerHost(d.target().Base) != ""
 		state["linkRevision"] = d.LinkRevision
 		state["onlyProtected"] = d.OnlyProtected
 		state["versionText"] = strconv.FormatUint(d.Version, 10)

@@ -249,6 +249,38 @@ func AdaptiveRuleScope() string {
 	return ""
 }
 
+// DialAdaptivePublisher bypasses the mixed listener and its learning path.
+// The destination group owns exactly one fixed node plus DIRECT.
+func DialAdaptivePublisher(ctx context.Context, scope, address string) (net.Conn, error) {
+	if scope == "" || Mode() != Rule {
+		return nil, C.ErrNotSupport
+	}
+	configMux.RLock()
+	group := proxies["VERGE-ADAPTIVE"]
+	configMux.RUnlock()
+	if group == nil {
+		return nil, C.ErrNotSupport
+	}
+	source, ok := group.Adapter().(adaptivemanager.Source)
+	if !ok {
+		return nil, C.ErrNotSupport
+	}
+	id, node := source.DestinationScope()
+	if id != scope || node == "" {
+		return nil, C.ErrNotSupport
+	}
+	meta := &C.Metadata{NetWork: C.TCP, Type: C.INNER}
+	if err := meta.SetRemoteAddress(address); err != nil || meta.Host == "" || meta.DstPort != 443 {
+		return nil, C.ErrNotSupport
+	}
+	for _, proxy := range source.ManagerProxies() {
+		if proxy != nil && proxy.Type() != C.Direct && proxy.Name() == node {
+			return proxy.DialContext(ctx, meta)
+		}
+	}
+	return nil, C.ErrNotSupport
+}
+
 // SetDestinationRetestMinutes updates just the active desktop group while
 // excluding concurrent replacement of the proxy map.
 func SetDestinationRetestMinutes(name string, minutes int) bool {

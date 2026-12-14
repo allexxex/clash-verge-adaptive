@@ -24,7 +24,7 @@ import {
 } from '@mui/material'
 import { alpha } from '@mui/material/styles'
 import { dump } from 'js-yaml'
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -34,8 +34,11 @@ import {
   useRuntimeConfig,
 } from '@/hooks/use-clash'
 import { useProfiles } from '@/hooks/use-profiles'
+import { useVerge } from '@/hooks/use-verge'
 import { useProxiesData } from '@/providers/app-data-context'
+import { DEFAULT_DELAY_TIMEOUT } from '@/utils/delay'
 
+import { type ProbeResult, probeNodes } from './adaptive-latency'
 import { AdaptivePublisher } from './adaptive-publisher'
 import {
   adaptiveExit,
@@ -78,6 +81,32 @@ function NodeList({
   const active = Boolean(onApply) && mode.data === 'adaptive'
   const saved = useAdaptiveSelection(profile, Boolean(onApply))
   const { proxyView, isProxyViewPending, isProxyViewError } = useProxiesData()
+  const { verge } = useVerge()
+  const [results, setResults] = useState(() => new Map<string, ProbeResult>())
+  const [testing, setTesting] = useState(false)
+  const requestRef = useRef<AbortController | null>(null)
+  useEffect(() => () => requestRef.current?.abort(), [])
+  const measure = async (names: string[]) => {
+    if (requestRef.current || !names.length) return
+    const controller = new AbortController()
+    requestRef.current = controller
+    setTesting(true)
+    try {
+      await probeNodes(
+        names,
+        verge?.default_latency_test?.trim() ||
+          'https://cp.cloudflare.com/generate_204',
+        verge?.default_latency_timeout || DEFAULT_DELAY_TIMEOUT,
+        controller.signal,
+        (name, result) => {
+          setResults((previous) => new Map(previous).set(name, result))
+        },
+      )
+    } finally {
+      requestRef.current = null
+      if (!controller.signal.aborted) setTesting(false)
+    }
+  }
   const [query, setQuery] = useState('')
   const searchInputRef = useRef<HTMLInputElement>(null)
   const selectedButtonRef = useRef<HTMLButtonElement>(null)
@@ -285,95 +314,130 @@ function NodeList({
                 </Button>
               )}
             </Box>
-            <FormControlLabel
+            <Box
               sx={{
-                mt: 0.75,
-                ml: -0.75,
-                mr: 0,
-                gap: 0.5,
-                '& .MuiTypography-root': { fontSize: 13 },
+                display: 'flex',
+                flexWrap: 'wrap',
+                columnGap: 2,
+                alignItems: 'baseline',
               }}
-              control={
-                <Switch
-                  size="small"
-                  checked={pin}
-                  disabled={locked || !settingsValid}
-                  data-adaptive-action="pin"
-                  onChange={(_, checked) => {
-                    if (current) void apply(current, checked)
-                    else setDraftPin(checked)
-                  }}
-                />
-              }
-              label={t('home.components.adaptiveRouting.pin')}
-            />
-            <FormControlLabel
+            >
+              <FormControlLabel
+                sx={{
+                  mt: 0.75,
+                  ml: -0.75,
+                  mr: 0,
+                  gap: 0.5,
+                  '& .MuiTypography-root': { fontSize: 13 },
+                }}
+                control={
+                  <Switch
+                    size="small"
+                    checked={pin}
+                    disabled={locked || !settingsValid}
+                    data-adaptive-action="pin"
+                    onChange={(_, checked) => {
+                      if (current) void apply(current, checked)
+                      else setDraftPin(checked)
+                    }}
+                  />
+                }
+                label={t('home.components.adaptiveRouting.pin')}
+              />
+              <FormControlLabel
+                sx={{
+                  ml: -0.75,
+                  mr: 0,
+                  '& .MuiTypography-root': { fontSize: 13 },
+                }}
+                control={
+                  <Switch
+                    size="small"
+                    checked={persist}
+                    disabled={locked || !settingsValid}
+                    data-adaptive-action="persist"
+                    onChange={(_, checked) => {
+                      if (current) void apply(current, pin, checked)
+                      else setDraftPersist(checked)
+                    }}
+                  />
+                }
+                label={t('home.components.adaptiveRouting.persist')}
+              />
+            </Box>
+            <Box
+              component="details"
               sx={{
-                ml: -0.75,
-                mr: 0,
-                '& .MuiTypography-root': { fontSize: 13 },
+                fontSize: 13,
+                mt: 1,
+                '& summary': {
+                  cursor: 'pointer',
+                  color: 'text.secondary',
+                  mb: 1,
+                },
               }}
-              control={
-                <Switch
-                  size="small"
-                  checked={persist}
-                  disabled={locked || !settingsValid}
-                  data-adaptive-action="persist"
-                  onChange={(_, checked) => {
-                    if (current) void apply(current, pin, checked)
-                    else setDraftPersist(checked)
-                  }}
-                />
-              }
-              label={t('home.components.adaptiveRouting.persist')}
-            />
-            <Typography variant="body2" color="text.secondary">
-              {t('home.components.adaptiveRouting.persistDetails')}
-            </Typography>
-            {preferences?.persist === false && (
-              <Alert severity="info" sx={{ mt: 1 }}>
-                {t('home.components.adaptiveRouting.persistSavedOff')}
-              </Alert>
-            )}
-            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-              {t('home.components.adaptiveRouting.proxyFailureDetails')}
-            </Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-              {t('home.components.adaptiveRouting.forwardingFailureDetails')}
-            </Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-              {t('home.components.adaptiveRouting.replayDetails')}
-            </Typography>
-            {!current && (
-              <Alert severity="info" sx={{ mt: 1 }}>
-                {t('home.components.adaptiveRouting.persistDraft')}
-              </Alert>
-            )}
-            {persist && (
-              <Stack spacing={1} sx={{ mt: 1 }}>
-                <TextField
-                  size="small"
-                  fullWidth
-                  value={network}
-                  disabled={locked}
-                  error={!networkValid}
-                  autoComplete="off"
-                  label={t('home.components.adaptiveRouting.network')}
-                  placeholder={t(
-                    'home.components.adaptiveRouting.networkAutomatic',
-                  )}
-                  helperText={t(
-                    networkValid
-                      ? 'home.components.adaptiveRouting.networkDetails'
-                      : 'home.components.adaptiveRouting.networkInvalid',
-                  )}
-                  onChange={(event) => setDraftNetwork(event.target.value)}
-                  slotProps={{
-                    htmlInput: { 'data-adaptive-action': 'network' },
-                  }}
-                />
-              </Stack>
-            )}
+            >
+              <summary>{t('home.components.adaptiveRouting.advanced')}</summary>
+              <Typography variant="body2" color="text.secondary">
+                {t('home.components.adaptiveRouting.persistDetails')}
+              </Typography>
+              {preferences?.persist === false && (
+                <Alert severity="info" sx={{ mt: 1 }}>
+                  {t('home.components.adaptiveRouting.persistSavedOff')}
+                </Alert>
+              )}
+              <Typography
+                variant="body2"
+                color="text.secondary"
+                sx={{ mt: 0.5 }}
+              >
+                {t('home.components.adaptiveRouting.proxyFailureDetails')}
+              </Typography>
+              <Typography
+                variant="body2"
+                color="text.secondary"
+                sx={{ mt: 0.5 }}
+              >
+                {t('home.components.adaptiveRouting.forwardingFailureDetails')}
+              </Typography>
+              <Typography
+                variant="body2"
+                color="text.secondary"
+                sx={{ mt: 0.5 }}
+              >
+                {t('home.components.adaptiveRouting.replayDetails')}
+              </Typography>
+              {!current && (
+                <Alert severity="info" sx={{ mt: 1 }}>
+                  {t('home.components.adaptiveRouting.persistDraft')}
+                </Alert>
+              )}
+              {persist && (
+                <Stack spacing={1} sx={{ mt: 1 }}>
+                  <TextField
+                    size="small"
+                    fullWidth
+                    value={network}
+                    disabled={locked}
+                    error={!networkValid}
+                    autoComplete="off"
+                    label={t('home.components.adaptiveRouting.network')}
+                    placeholder={t(
+                      'home.components.adaptiveRouting.networkAutomatic',
+                    )}
+                    helperText={t(
+                      networkValid
+                        ? 'home.components.adaptiveRouting.networkDetails'
+                        : 'home.components.adaptiveRouting.networkInvalid',
+                    )}
+                    onChange={(event) => setDraftNetwork(event.target.value)}
+                    slotProps={{
+                      htmlInput: { 'data-adaptive-action': 'network' },
+                    }}
+                  />
+                </Stack>
+              )}
+            </Box>
             <Stack spacing={1} sx={{ mt: 1.5 }}>
               <TextField
                 select
@@ -465,6 +529,35 @@ function NodeList({
             </Alert>
           )
         )}
+        {!!profile && !failed && nodes.some((row) => !row.issue) && (
+          <Stack
+            direction="row"
+            spacing={1}
+            sx={{ alignItems: 'center', justifyContent: 'space-between' }}
+          >
+            <Typography variant="caption" color="text.secondary">
+              {t('home.components.adaptiveRouting.latencyHelp')}
+            </Typography>
+            <Button
+              size="small"
+              variant="outlined"
+              sx={{ whiteSpace: 'nowrap' }}
+              data-adaptive-action="test-all"
+              disabled={locked || testing}
+              onClick={() =>
+                void measure(
+                  nodes.filter((row) => !row.issue).map((row) => row.node),
+                )
+              }
+            >
+              {t(
+                testing
+                  ? 'home.components.adaptiveRouting.testing'
+                  : 'home.components.adaptiveRouting.testAll',
+              )}
+            </Button>
+          </Stack>
+        )}
         <TextField
           size="small"
           fullWidth
@@ -554,75 +647,118 @@ function NodeList({
           >
             {usable.map((row) => {
               const selected = row.node === current?.node
-              const delay = row.record?.history?.at(-1)?.delay
+              const result = results.get(row.node)
+              const label =
+                result?.state === 'measured'
+                  ? result.delay + ' ms'
+                  : t(
+                      `home.components.adaptiveRouting.${result?.state ?? 'untested'}`,
+                    )
               return (
-                <ButtonBase
+                <Box
                   key={row.node}
-                  ref={selected ? selectedButtonRef : undefined}
-                  data-adaptive-node={row.node}
-                  aria-pressed={selected}
-                  disabled={locked || !settingsValid}
-                  title={row.node}
-                  onClick={() => choose(row)}
                   sx={{
-                    textAlign: 'start',
-                    justifyContent: 'space-between',
-                    minWidth: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    bgcolor: 'background.paper',
                     borderRadius: 1.5,
-                    gap: 1,
-                    px: 1.5,
-                    py: 1,
-                    minHeight: 62,
-                    borderInlineStart: '3px solid',
-                    borderColor: selected ? 'primary.main' : 'transparent',
-                    bgcolor: (theme) =>
-                      selected
-                        ? alpha(
-                            theme.palette.primary.main,
-                            theme.palette.mode === 'light' ? 0.15 : 0.35,
-                          )
-                        : theme.palette.background.paper,
-                    '&:hover': {
-                      bgcolor: (theme) =>
-                        alpha(
-                          theme.palette.primary.main,
-                          selected ? 0.22 : 0.08,
-                        ),
-                    },
-                    '&.Mui-focusVisible': {
-                      outline: '2px solid',
-                      outlineColor: 'primary.main',
-                    },
+                    minWidth: 0,
                   }}
                 >
-                  <Box sx={{ minWidth: 0 }}>
-                    <Typography variant="body2" noWrap>
-                      {row.node}
-                    </Typography>
-                    <Box
-                      sx={{
-                        display: 'flex',
-                        gap: 0.5,
-                        flexWrap: 'wrap',
-                        mt: 0.5,
-                        '& .MuiChip-root': { height: 18, fontSize: 11 },
-                      }}
-                    >
-                      <Chip size="small" variant="outlined" label={row.label} />
-                      {row.record?.udp && (
-                        <Chip size="small" variant="outlined" label="UDP" />
-                      )}
-                      {Boolean(delay && delay > 0) && (
-                        <Typography variant="caption" color="text.secondary">
-                          {delay} ms
-                        </Typography>
-                      )}
+                  <ButtonBase
+                    ref={selected ? selectedButtonRef : undefined}
+                    data-adaptive-node={row.node}
+                    aria-pressed={selected}
+                    disabled={locked || !settingsValid}
+                    title={row.node}
+                    onClick={() => choose(row)}
+                    sx={{
+                      flex: 1,
+                      textAlign: 'start',
+                      justifyContent: 'space-between',
+                      minWidth: 0,
+                      borderRadius: 1.5,
+                      gap: 1,
+                      px: 1.5,
+                      py: 1,
+                      minHeight: 62,
+                      borderInlineStart: '3px solid',
+                      borderColor: selected ? 'primary.main' : 'transparent',
+                      bgcolor: (theme) =>
+                        selected
+                          ? alpha(
+                              theme.palette.primary.main,
+                              theme.palette.mode === 'light' ? 0.15 : 0.35,
+                            )
+                          : theme.palette.background.paper,
+                      '&:hover': {
+                        bgcolor: (theme) =>
+                          alpha(
+                            theme.palette.primary.main,
+                            selected ? 0.22 : 0.08,
+                          ),
+                      },
+                      '&.Mui-focusVisible': {
+                        outline: '2px solid',
+                        outlineColor: 'primary.main',
+                      },
+                    }}
+                  >
+                    <Box sx={{ minWidth: 0 }}>
+                      <Typography variant="body2" noWrap>
+                        {row.node}
+                      </Typography>
+                      <Box
+                        sx={{
+                          display: 'flex',
+                          gap: 0.5,
+                          flexWrap: 'wrap',
+                          mt: 0.5,
+                          '& .MuiChip-root': { height: 18, fontSize: 11 },
+                        }}
+                      >
+                        <Chip
+                          size="small"
+                          variant="outlined"
+                          label={row.label}
+                        />
+                        {row.record?.udp && (
+                          <Chip size="small" variant="outlined" label="UDP" />
+                        )}
+                      </Box>
                     </Box>
-                  </Box>
-                  {selected && (
-                    <CheckCircleRounded color="primary" fontSize="small" />
-                  )}
-                </ButtonBase>
+                    {selected && (
+                      <CheckCircleRounded color="primary" fontSize="small" />
+                    )}
+                  </ButtonBase>
+                  <Button
+                    size="small"
+                    data-adaptive-action="test-node"
+                    aria-label={t('home.components.adaptiveRouting.testNode', {
+                      name: row.node,
+                    })}
+                    title={t('home.components.adaptiveRouting.testNode', {
+                      name: row.node,
+                    })}
+                    color={
+                      result?.state === 'measured'
+                        ? 'success'
+                        : result?.state === 'error' ||
+                            result?.state === 'timeout'
+                          ? 'error'
+                          : 'primary'
+                    }
+                    disabled={locked || testing}
+                    onClick={() => void measure([row.node])}
+                    sx={{
+                      minWidth: 76,
+                      whiteSpace: 'nowrap',
+                      textTransform: 'none',
+                    }}
+                  >
+                    <span aria-live="polite">{label}</span>
+                  </Button>
+                </Box>
               )
             })}
           </Box>

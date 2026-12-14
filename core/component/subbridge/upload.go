@@ -50,7 +50,7 @@ func (p *Publisher) publish() error {
 		err = errors.New("尚无有效规则，保留网站当前版本。如需清空请使用撤回")
 	default:
 		if err = p.flush(); err == nil {
-			result, err = p.send(target, scope, rows, current)
+			result, err = p.send(target, bound, scope, rows, current)
 		}
 	}
 	p.mu.Lock()
@@ -104,7 +104,7 @@ type originResponse struct {
 	userID, syncedAt string
 }
 
-func (p *Publisher) requestOrigin(ctx context.Context, target endpoint, method, path string, data []byte) (originResponse, error) {
+func requestOrigin(ctx context.Context, client *http.Client, target endpoint, method, path string, data []byte) (originResponse, error) {
 	var result originResponse
 	req, err := http.NewRequestWithContext(ctx, method, target.Base+path, bytes.NewReader(data))
 	if err != nil {
@@ -113,9 +113,9 @@ func (p *Publisher) requestOrigin(ctx context.Context, target endpoint, method, 
 	req.Header.Set("User-Agent", "Clash-Verge-Adaptive-RulePublisher/1.0")
 	req.Header.Set("Authorization", "Bearer "+target.Write)
 	req.Header.Set("Content-Type", "application/json")
-	res, err := p.client.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
-		return result, errors.New("网站连接失败或超时，请检查 HTTPS 和网络")
+		return result, originError(err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode == 401 || res.StatusCode == 403 {
@@ -138,11 +138,13 @@ func (p *Publisher) requestOrigin(ctx context.Context, target endpoint, method, 
 	return result, nil
 }
 
-func (p *Publisher) send(target endpoint, scope string, rules []Rule, current func() bool) (publishResult, error) {
+func (p *Publisher) send(target endpoint, bound, scope string, rules []Rule, current func() bool) (publishResult, error) {
 	var result publishResult
 	ctx, cancel := context.WithTimeout(p.lifetime, 18*time.Second)
 	defer cancel()
-	get, err := p.requestOrigin(ctx, target, http.MethodGet, "/v1/rules", nil)
+	client := p.originClient(ctx, target.Base, bound)
+	defer client.CloseIdleConnections()
+	get, err := requestOrigin(ctx, client, target, http.MethodGet, "/v1/rules", nil)
 	if err != nil {
 		return result, err
 	}
@@ -196,7 +198,7 @@ func (p *Publisher) send(target endpoint, scope string, rules []Rule, current fu
 	if !current() {
 		return result, errScope
 	}
-	ack, err := p.requestOrigin(ctx, target, method, path, data)
+	ack, err := requestOrigin(ctx, client, target, method, path, data)
 	if err != nil {
 		return result, err
 	}
