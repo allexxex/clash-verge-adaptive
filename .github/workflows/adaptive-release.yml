@@ -1,248 +1,75 @@
-name: Adaptive cross-platform release
-
+name: Stage verified packages in the 0.1.1 draft
 on:
   workflow_dispatch:
     inputs:
       target:
-        description: Rust target for an isolated build, or all for a release
-        type: string
+        description: Target from the accepted release build
         required: true
-        default: all
+        type: string
       create_draft:
-        description: Create a draft prerelease after verification; never publish automatically
+        description: Must remain disabled
         required: true
         default: false
         type: boolean
-
-permissions:
-  contents: read
-
-concurrency:
-  group: adaptive-release-${{ github.ref }}-${{ inputs.target }}
-  cancel-in-progress: false
-
-env:
-  CARGO_INCREMENTAL: '0'
-  CARGO_BUILD_JOBS: '3'
-  CARGO_PROFILE_TEST_DEBUG: '0'
-  CARGO_PROFILE_RELEASE_DEBUG: '0'
-  CARGO_PROFILE_RELEASE_LTO: 'false'
-  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-  CARGO_PROFILE_RELEASE_STRIP: debuginfo
-  HUSKY: '0'
-  RUST_BACKTRACE: short
-
+permissions: {}
 jobs:
-  plan:
-    runs-on: ubuntu-22.04
-    outputs:
-      rows: ${{ steps.targets.outputs.rows }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Select targets
-        id: targets
-        env:
-          TARGET: ${{ inputs.target }}
-        run: |
-          rows=$(jq -c --arg t "$TARGET" '[.[] | select($t == "all" or .target == $t)]' .github/adaptive-targets.json)
-          test "$rows" != '[]'
-          echo "rows=$rows" >> "$GITHUB_OUTPUT"
-
-  checks:
-    if: inputs.target == 'all'
-    name: Source tests
-    runs-on: ubuntu-22.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: '26.15.0'
-          cache: pnpm
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version: '1.26.12'
-          cache-dependency-path: core/go.sum
-      - run: pnpm install --frozen-lockfile
-      - name: Release gate regression tests
-        run: node --test scripts/adaptive-release.test.mjs scripts/adaptive-publication.test.mjs
-      - name: Frontend type and behavior tests
-        run: |
-          pnpm typecheck
-          pnpm test
-      - name: Adaptive core behavior and race tests
-        working-directory: core
-        run: |
-          go test -mod=readonly -tags with_gvisor -race -count=1 ./adapter/outboundgroup ./component/profile/cachefile ./dns ./tunnel -run 'Destination|Locality'
-          go test -mod=readonly -tags with_gvisor -race -count=1 ./component/subbridge ./component/adaptivemanager ./cmd/subscription-bridge
-
-  build:
-    needs: plan
-    name: Package ${{ matrix.target }}
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.rows) }}
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: '26.15.0'
-          cache: pnpm
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version: '1.26.12'
-          cache-dependency-path: core/go.sum
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master snapshot, 2026-12-13
-        with:
-          toolchain: '1.100.1'
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: adaptive-${{ matrix.target }}
-          cache-on-failure: true
-      - name: Linux native dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf rpm
-      - name: Linux ARM cross dependencies
-        if: matrix.deb-arch != ''
-        env:
-          DEB_ARCH: ${{ matrix.deb-arch }}
-          GCC_ARCH: ${{ matrix.gcc-arch }}
-        run: |
-          # A hosted image may have deb822 or mirror entries outside sources.list.
-          # Use an explicit split index so the amd64 mirror never receives armhf queries.
-          sources="$RUNNER_TEMP/adaptive-cross.list"
-          for suite in jammy jammy-updates jammy-security; do
-            echo "deb [arch=amd64] https://archive.ubuntu.com/ubuntu $suite main universe multiverse restricted"
-            echo "deb [arch=$DEB_ARCH] https://ports.ubuntu.com/ubuntu-ports $suite main universe multiverse restricted"
-          done > "$sources"
-          apt=(sudo apt-get -o "Dir::Etc::sourcelist=$sources" -o 'Dir::Etc::sourceparts=-' -o Acquire::Retries=3)
-          sudo dpkg --add-architecture "$DEB_ARCH"
-          "${apt[@]}" update
-          "${apt[@]}" install -y "gcc-$GCC_ARCH" "g++-$GCC_ARCH" "libwebkit2gtk-4.1-dev:$DEB_ARCH" "libayatana-appindicator3-dev:$DEB_ARCH" "librsvg2-dev:$DEB_ARCH" "libssl-dev:$DEB_ARCH"
-          echo "PKG_CONFIG_ALLOW_CROSS=1" >> "$GITHUB_ENV"
-          echo "PKG_CONFIG_SYSROOT_DIR=/" >> "$GITHUB_ENV"
-          echo "PKG_CONFIG_LIBDIR=/usr/lib/$GCC_ARCH/pkgconfig:/usr/share/pkgconfig" >> "$GITHUB_ENV"
-      - run: pnpm install --frozen-lockfile
-      - name: Compile the included adaptive core and verify resources
-        run: node scripts/adaptive-release.mjs prepare ${{ matrix.target }}
-      - name: Verify native network identity and persistence
-        if: matrix.native
-        working-directory: core
-        env:
-          MIHOMO_TEST_DESTINATION_NETWORK: '1'
-        run: go test -mod=readonly -tags with_gvisor -count=1 ./adapter/outboundgroup ./component/profile/cachefile -run Destination
-      - name: Exercise automatic network identity across restarts
-        if: matrix.native
-        env:
-          CVA_AUTO_NETWORK: '1'
-        run: node scripts/adaptive-smoke-core.mjs src-tauri/sidecar/verge-mihomo-adaptive-${{ matrix.target }}${{ runner.os == 'Windows' && '.exe' || '' }}
-      - name: Native backend and subscription tests
-        if: matrix.native
-        run: |
-          pnpm web:build
-          cargo test --locked -p clash-verge --lib --features split-desktop -- --test-threads=1
-          cargo test --locked -p clash-verge-subscription --lib
-      - name: Build application and installers
-        env:
-          APPLE_SIGNING_IDENTITY: '-'
-        run: pnpm tauri build --target ${{ matrix.target }} --features split-desktop -- --locked
-      - name: Assemble and verify portable package
-        run: node scripts/adaptive-release.mjs package ${{ matrix.target }}
-      - name: Stage a signed Microsoft runtime for the fixed Windows installer
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./scripts/adaptive-webview2.ps1 -Target '${{ matrix.target }}'
-      - name: Build a second NSIS package with the pinned WebView2 runtime
-        if: runner.os == 'Windows'
-        run: pnpm tauri build --target ${{ matrix.target }} --features split-desktop --config src-tauri/adaptive-fixed.json -- --locked
-      - name: Verify fixed Windows installer or signed macOS application archive
-        if: runner.os != 'Linux'
-        run: node scripts/adaptive-extra.mjs ${{ matrix.target }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: ${{ matrix.target }}
-          path: dist-release/${{ matrix.target }}/*
-          if-no-files-found: error
-          retention-days: 14
-
-  verify:
-    if: inputs.target == 'all'
-    name: Verify complete release
-    needs: [checks, build]
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: '26.15.0'
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          path: dist-release
-      - name: Verify all seven architectures and every downloaded byte
-        run: node scripts/adaptive-release.mjs verify dist-release
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: release-checksums
-          path: dist-release/SHA256SUMS.txt
-          if-no-files-found: error
-
-  draft:
-    name: Prepare verified draft prerelease
-    if: inputs.target == 'all' && inputs.create_draft
-    needs: [checks, build, verify]
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
+  stage:
+    if: github.repository == 'allexxex/clash-verge-adaptive' && github.ref == 'refs/heads/qa/sync-status-stage-011' && github.actor == 'allexxex' && !inputs.create_draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
     permissions:
+      actions: read
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: '26.15.0'
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          path: dist-release
-      - run: node scripts/adaptive-release.mjs verify dist-release
-      - name: Create a draft in this repository only
+      - name: Copy two predeclared assets from the pinned build to the existing draft
         env:
+          TARGET: ${{ inputs.target }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
+        shell: python
         run: |
-          version=$(node -p 'JSON.parse(require("fs").readFileSync("package.json")).version')
-          tag="v$version"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "::error::Release $tag already exists. Bump the version instead of replacing published bytes."
-            exit 1
-          fi
-          cat > release-notes.md <<EOF
-          Internal build candidate from commit $GITHUB_SHA. Complete package acceptance and offline signature verification before public release.
-
-          The workflow completed frontend tests, adaptive core tests with Go's race detector, full backend and subscription library tests on Windows x64, both macOS architectures and Linux x64/ARM64, and builds for all seven target architectures. Each portable archive and its included core/resources passed integrity checks.
-
-          See docs/USAGE.md for desktop learning, the separate multi-account subscription website, and the optional Windows rule manager.
-
-          Windows includes standard and fixed WebView2 installers. macOS uses ad-hoc signing without Apple notarization. Linux requires compatible system GTK/WebKit libraries.
-
-          The adaptive mode chooses only DIRECT or the node explicitly selected in this client. Existing upstream Clash installations use separate application data and executables.
-
-          Source and build instructions are included in this repository. SHA256SUMS.txt covers every downloadable package.
-          EOF
-          gh release create "$tag" --target "$GITHUB_SHA" --title "Clash Verge Adaptive $version" --notes-file release-notes.md --draft --prerelease
-          find dist-release -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.tar.gz' \) -print0 | xargs -0 gh release upload "$tag"
-          gh release upload "$tag" dist-release/SHA256SUMS.txt
-          echo "Draft created. Verify the exact Windows installer in a VM and review the full matrix before manually publishing."
+          import json, os, hashlib, pathlib, shutil, subprocess
+          repo = "allexxex/clash-verge-adaptive"
+          revision = "9244d83d966432d1f8cea595aca0e18cc42824d7"
+          run = "49197327140"
+          release = "481021559"
+          tag = "v0.1.1"
+          names = {"x86_64-pc-windows-msvc":[["Clash-Verge-Adaptive_0.1.1_windows-x64-setup.exe","Clash.Verge.Adaptive_0.1.1_x64-setup.exe"],["Clash.Verge.Adaptive_0.1.1_x64_fixed_webview2-setup.exe","Clash.Verge.Adaptive_0.1.1_x64_fixed_webview2-setup.exe"]],"aarch64-pc-windows-msvc":[["Clash-Verge-Adaptive_0.1.1_windows-arm64-setup.exe","Clash.Verge.Adaptive_0.1.1_arm64-setup.exe"],["Clash.Verge.Adaptive_0.1.1_arm64_fixed_webview2-setup.exe","Clash.Verge.Adaptive_0.1.1_arm64_fixed_webview2-setup.exe"]],"x86_64-apple-darwin":[["Clash-Verge-Adaptive_0.1.1_macos-x64.dmg","Clash.Verge.Adaptive_0.1.1_x64.dmg"],["Clash.Verge.Adaptive_0.1.1_x64.app.tar.gz","Clash.Verge.Adaptive_0.1.1_x64.app.tar.gz"]],"armv7-unknown-linux-gnueabihf":[["Clash-Verge-Adaptive_0.1.1_linux-armv7.deb","Clash.Verge.Adaptive_0.1.1_armhf.deb"],["Clash-Verge-Adaptive_0.1.1_linux-armv7.rpm","Clash.Verge.Adaptive-0.1.1-1.armhfp.rpm"]]}
+          target = os.environ["TARGET"]
+          assert target in names
+          def read(endpoint):
+              return json.loads(subprocess.check_output(["gh","api",f"repos/{repo}/{endpoint}"]))
+          def draft():
+              data = read(f"releases/{release}")
+              assert data["draft"] and data["target_commitish"] == revision and data["tag_name"] == tag
+              return {entry["name"]: entry["digest"] for entry in data["assets"]}
+          build = read(f"actions/runs/{run}")
+          assert build["head_sha"] == revision and build["head_branch"] == "main" and build["path"] == ".github/workflows/adaptive-release.yml"
+          assert build["event"] == "workflow_dispatch" and build["head_repository"]["full_name"] == repo
+          jobs = read(f"actions/runs/{run}/jobs?per_page=100")["jobs"]
+          assert all(any(item["name"] == label and item["conclusion"] == "success" for item in jobs) for label in ["Source tests", "Package " + target])
+          existing = draft()
+          subprocess.run(["gh","run","download",run,"--repo",repo,"--name",target,"--dir","input"],check=True)
+          src = pathlib.Path("input")
+          manifest = json.loads((src / "manifest.json").read_text())
+          assert manifest["version"] == "0.1.1" and manifest["sourceCommit"] == revision and manifest["target"] == target
+          rows = manifest["artifacts"] + ([manifest["extra"]] if manifest.get("extra") else [])
+          expected, publish = {}, []
+          for original, public in names[target]:
+              f = src / original
+              assert f.is_file() and not f.is_symlink()
+              hashes = [row["sha256"] for row in rows if row["name"] == original]
+              with f.open("rb") as stream:
+                  digest = hashlib.file_digest(stream,"sha256").hexdigest()
+              assert [digest] == hashes
+              expected[public] = "sha256:" + digest
+              if public in existing:
+                  assert expected[public] == existing[public]
+              else:
+                  shutil.copyfile(f,public)
+                  publish.append(public)
+          if publish:
+              draft()
+              subprocess.run(["gh","release","upload",tag,"--repo",repo,*publish],check=True)
+          uploaded = draft()
+          assert all(uploaded[f] == h for f,h in expected.items())
+          print("Matched two pinned draft files for",target)
