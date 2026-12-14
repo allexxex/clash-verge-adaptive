@@ -258,6 +258,8 @@ try {
         if (!value) return null
         const url = new URL(value)
         assert.equal(url.origin, adminBase); assert.match(url.pathname, /^\/open\/[A-Za-z0-9_-]+$/)
+        // A force-stopped fixture can leave the previous process's shortcut on disk.
+        if (confidential.has(url.pathname.split('/').at(-1))) return null
         return url
       } catch (error) { if (error.code === 'ENOENT') return null; throw error }
     }, 'local publisher shortcut')
@@ -340,6 +342,19 @@ try {
     const proxy = await fetchLocal(links.proxy)
     const shadow = await fetchLocal(links.shadow)
     const example = await fetchLocal(links.example, true)
+    const sync = await fetchLocal(links.sync)
+    const shadowEntry = Buffer.from((await fetchLocal(links.syncShadow)).text, 'base64').toString()
+    assert.match(shadowEntry, /^ss:\/\/[\w-]+@sync\.invalid:1#/)
+    const name = decodeURIComponent(shadowEntry.split('#')[1])
+    const receipt = await state()
+    assert.match(receipt.syncUserId, /^[0-9A-F]{12}$/)
+    const beijing = new Date(Date.parse(receipt.syncedAt) + 8 * 3600000).toISOString().slice(0, 19).replace('T', ' ')
+    const label = '仅展示 · UID ' + receipt.syncUserId + ' · 同步成功 ' + beijing + ' UTC+8 · v' + receipt.versionText
+    assert.equal(name, label + (receipt.onlyProtected ? ' · 仅保护规则' : ''))
+    assert(sync.text.includes(name) && sync.text.includes('type: reject'))
+    assert(!sync.text.includes('server:') && !sync.text.includes('port:'))
+    assert(example.text.includes('cva-sync-status') && example.text.includes('同步状态（仅展示）'))
+    assert(example.text.includes('enable: false') && example.text.includes('empty-fallback: REJECT'))
     assert.equal((shadow.text.match(/^\[General\]$/gm) || []).length, 1)
     assert.equal((shadow.text.match(/^\[Rule\]$/gm) || []).length, 1)
     assert.match(shadow.text, /^FINAL,PROXY\s*$/m)
@@ -369,6 +384,9 @@ try {
   const version = await start()
   let current = await state()
   assert.equal(current.bound, '')
+  assert(!current.syncedAt)
+  const pending = await admin('/api/links')
+  assert((await fetchLocal(pending.sync)).text.includes('UID ' + current.syncUserId + ' · 待首次同步'))
   const unauthenticated = await fetch(adminBase + '/api/state', { redirect: 'error' })
   assert([401, 403].includes(unauthenticated.status))
   await negativeAction({ action: 'bind', scope: current.scope }, { Cookie: cookie }, [400, 403])
@@ -430,6 +448,9 @@ try {
   current = await state()
   assert.equal(current.bound, current.scope); assert.equal(current.scope, beforeRestart.scope)
   assert(current.version >= beforeRestart.version)
+  assert.equal(current.syncUserId, beforeRestart.syncUserId)
+  assert.equal(current.syncedAt, beforeRestart.syncedAt)
+  checks.push('display-only-status-and-receipt-restart')
   await expectRule(directHost, originPort, 'DIRECT')
   await expectRule(selectedHost, selectedPort, 'PROXY')
   await exchange(directHost, originPort, 'DIRECT', 'disk-cache')
@@ -472,10 +493,12 @@ try {
   await exchange('revoked.publisher.smoke.test', originPort, 'DIRECT', 'race')
   // Do not explicitly publish again: that would itself authorize a new upload.
   const revokedAt = Date.now()
+  assert.equal(current.onlyProtected, true)
   const observationPeriod = timedPublishing ? 61000 : 1100
   if (timedPublishing) console.log('Observing one full publishing interval after revocation; local learning remains enabled.')
   while (Date.now() - revokedAt < observationPeriod) await delay(Math.min(5000, observationPeriod - (Date.now() - revokedAt)))
   revocationObservedMs = Date.now() - revokedAt
+  assert.equal((await state()).syncedAt, current.syncedAt, 'Revoked publication sent a late confirmation')
   files = await download()
   assert.deepEqual({ direct: files.direct, proxy: files.proxy, shadow: files.shadow }, revoked)
   checks.push('revocation-keeps-local-state-and-removes-remote-exceptions')

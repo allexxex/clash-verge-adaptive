@@ -392,6 +392,10 @@ func NewProxiesParser(pdName string, tunnel C.Tunnel, filter string, excludeFilt
 		if schema.Proxies == nil {
 			return nil, errors.New("file must have a `proxies` field")
 		}
+		statusOnly := pdName == C.SyncStatusProvider
+		if statusOnly && (len(schema.Proxies) != 1 || schema.Proxies[0]["type"] != "reject") {
+			return nil, errors.New("sync status requires a single reject entry")
+		}
 
 		proxies := []C.Proxy{}
 		proxiesSet := map[string]struct{}{}
@@ -421,6 +425,10 @@ func NewProxiesParser(pdName string, tunnel C.Tunnel, filter string, excludeFilt
 				if !ok {
 					continue
 				}
+				server, _ := mapping["server"].(string)
+				if !statusOnly && C.IsSyncStatus(name, server) {
+					continue
+				}
 				if len(excludeFilterRegs) > 0 {
 					for _, excludeFilterReg := range excludeFilterRegs {
 						if mat, _ := excludeFilterReg.MatchString(name); mat {
@@ -444,6 +452,15 @@ func NewProxiesParser(pdName string, tunnel C.Tunnel, filter string, excludeFilt
 				err := override.Apply(mapping)
 				if err != nil {
 					return nil, fmt.Errorf("proxy %d override error: %w", idx, err)
+				}
+				updatedName, _ := mapping["name"].(string)
+				server, _ = mapping["server"].(string)
+				if statusOnly {
+					if mapping["type"] != "reject" || !strings.HasPrefix(updatedName, C.SyncStatusLabelPrefix) {
+						return nil, errors.New("invalid sync status entry")
+					}
+				} else if C.IsSyncStatus(updatedName, server) {
+					continue
 				}
 
 				proxy, err := adapter.ParseProxy(mapping, adapter.WithTunnelForAPI(tunnel), adapter.WithProviderName(pdName))

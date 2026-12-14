@@ -45,9 +45,9 @@ import { useNavigate } from 'react-router'
 
 import { EnhancedCard } from '@/components/home/enhanced-card'
 import type { ProxySortType } from '@/components/proxy/use-filter-sort'
+import { useClashMode, useRuntimeConfig } from '@/hooks/use-clash'
 import { useGroupDelays } from '@/hooks/use-group-delays'
 import { useProfiles } from '@/hooks/use-profiles'
-import { useClashMode, useRuntimeConfig } from '@/hooks/use-clash'
 import { useProxySelection } from '@/hooks/use-proxy-selection'
 import { useVerge } from '@/hooks/use-verge'
 import {
@@ -72,7 +72,7 @@ import {
 import { debugLog } from '@/utils/debug'
 import { compareByDelay, DEFAULT_DELAY_TIMEOUT } from '@/utils/delay'
 
-import { adaptiveExit, adaptiveRecord } from './adaptive-routing'
+import { adaptiveExit, adaptiveRecord, isSyncStatus } from './adaptive-routing'
 
 const STORAGE_KEY_GROUP = 'clash-verge-selected-proxy-group'
 const STORAGE_KEY_SORT_TYPE = 'clash-verge-proxy-sort-type'
@@ -741,7 +741,9 @@ export const CurrentProxyCard = () => {
   const entries = useMemo<RuleEntry[]>(() => {
     if (!proxyView || isAdaptive) return []
     const isSelectable = (group: ProxyGroupView) =>
-      !group.hidden && SELECTABLE_GROUP_TYPES.includes(group.type)
+      !group.hidden &&
+      !isSyncStatus(group.name) &&
+      SELECTABLE_GROUP_TYPES.includes(group.type)
     const ruleCounts = new Map<string, number>()
     for (const { proxy } of rules) {
       ruleCounts.set(proxy, (ruleCounts.get(proxy) ?? 0) + 1)

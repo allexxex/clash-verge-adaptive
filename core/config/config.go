@@ -902,6 +902,11 @@ func parseProxies(cfg *RawConfig) (proxies map[string]C.Proxy, providersMap map[
 
 	// parse proxy
 	for idx, mapping := range proxiesConfig {
+		name, _ := mapping["name"].(string)
+		server, _ := mapping["server"].(string)
+		if C.IsSyncStatus(name, server) {
+			continue
+		}
 		proxy, err := adapter.ParseProxy(mapping, adapter.WithTunnelForAPI(T.Tunnel))
 		if err != nil {
 			return nil, nil, fmt.Errorf("proxy %d: %w", idx, err)
@@ -924,7 +929,10 @@ func parseProxies(cfg *RawConfig) (proxies map[string]C.Proxy, providersMap map[
 		if groupName == "GLOBAL" {
 			hasGlobal = true
 		}
-		proxyList = append(proxyList, groupName)
+		// The built-in GLOBAL selector must never offer the status display.
+		if groupName != C.SyncStatusGroup {
+			proxyList = append(proxyList, groupName)
+		}
 	}
 
 	// check if any loop exists and sort the ProxyGroups
@@ -945,7 +953,9 @@ func parseProxies(cfg *RawConfig) (proxies map[string]C.Proxy, providersMap map[
 		}
 
 		providersMap[name] = pd
-		AllProviders = append(AllProviders, name)
+		if name != C.SyncStatusProvider {
+			AllProviders = append(AllProviders, name)
+		}
 	}
 
 	slices.Sort(AllProxies)

@@ -34,6 +34,14 @@ async function counts(){
  const {providers}=await r.json()
  return [providers['cva-subbridge-direct'].ruleCount,providers['cva-subbridge-proxy'].ruleCount].join('/')
 }
+async function displayName(){
+ const r=await fetch('http://'+ip+':'+controller+'/providers/proxies/cva-sync-status',{headers:{Authorization:'Bearer '+secret},signal:AbortSignal.timeout(1500)})
+ if(!r.ok)return ''
+ const {proxies}=await r.json()
+ assert.equal(proxies.length,1)
+ assert.equal(proxies[0].type.toLowerCase(),'reject')
+ return proxies[0].name
+}
 async function route(host){
  const c=connect(mixed,ip)
  try{
@@ -65,6 +73,7 @@ async function consumer(template,item){
   if(process.env.CVA_FIXTURE_DEBUG==='1')console.log(b.toString().replaceAll(info.readToken,'[redacted]').replaceAll(secret,'[redacted]').slice(0,500))
  })
  await until(async()=>await counts()==='1/4').catch(async err=>{console.log('provider counts',await counts().catch(()=>null));throw err})
+ await until(async()=> (await displayName()).includes(' · v1'))
  assert.equal(await route(item.host),'DIRECT')
  console.log('PASS stock Mihomo consumed original YAML, TCP target delivered direct')
 }
@@ -102,11 +111,22 @@ try{
  await api({action:'settings',site:base,enabled:true,uploadMinutes:1,pullMinutes:17,writeToken:info.writeToken,readToken:info.readToken})
  const item={action:'rule',scope,host:'scope-fixture.example',port:targetPort,path:'DIRECT'}
  await api(item)
- await api({action:'publish',scope})
+ const first=await api({action:'publish',scope})
+ assert.match(first.syncUserId,/^[0-9A-F]{12}$/)
+ assert(Number.isFinite(Date.parse(first.syncedAt)))
  const links=await api(null,'/api/links')
  assert(links.direct.startsWith(base+'/s/'))
  const body=async url=>(await http(url)).text()
+ const label=async()=>decodeURIComponent(Buffer.from(await body(links.syncShadow),'base64').toString().split('#')[1])
+ assert((await label()).includes('UID '+first.syncUserId+' · 同步成功 '))
+ assert((await body(links.sync)).includes(await label()))
  const previous=await body(links.direct)
+ await sleep(40)
+ const confirmed=await api({action:'publish',scope})
+ assert.equal(confirmed.version,first.version)
+ assert(Date.parse(confirmed.syncedAt)>Date.parse(first.syncedAt))
+ assert.equal(confirmed.syncUserId,first.syncUserId)
+ assert.equal(await body(links.direct),previous)
  assert(previous.includes(item.host))
  assert((await (await http(links.example,{headers:{Cookie:cookie}})).text()).includes('interval: 1020'))
  let example
@@ -124,6 +144,8 @@ try{
  await until(async()=>(await http(base+'/v1/rules')).status===401)
  assert.equal(await body(links.direct),previous)
  assert.equal((await api()).version,1)
+ assert.equal((await api()).syncedAt,confirmed.syncedAt)
+ assert((await api()).error)
  console.log('PASS failed upload retained version 1 after website restart. Waiting for automatic retry...')
  if(stock){await sleep(5000);await consumer(example,item)}
  await until(async()=>(await api()).version===2,78000)
@@ -136,10 +158,21 @@ try{
  assert((await api(null,'/api/links')).direct===links.direct)
  if(stock){
   await until(async()=>await counts()==='0/5',16000)
+  await until(async()=> (await displayName()).includes(' · v2'),16000)
+  assert.equal(await displayName(),await label())
   assert.equal(await route(item.host),'PROXY')
   console.log('PASS stock Mihomo scheduled HTTP reload, TCP target delivered to selected proxy')
  }
+ const second=await api()
+ assert.equal(second.syncUserId,first.syncUserId)
+ const unchangedStart=Date.now()
+ await until(async()=>Date.parse((await api()).syncedAt)>Date.parse(second.syncedAt),78000)
+ assert.equal((await api()).version,2)
+ const confirmedAfterMs=Date.now()-unchangedStart
+ assert(confirmedAfterMs>40000)
+ console.log('PASS scheduled sync without rule changes confirmed version 2',confirmedAfterMs,'ms')
  await api({action:'revoke'})
+ assert((await label()).endsWith(' · v3 · 仅保护规则'))
  assert(!(await body(links.shadow)).includes(item.host))
  if(stock){
   for(const name of ['proxy','direct']){

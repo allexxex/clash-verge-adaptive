@@ -36,6 +36,12 @@ const reservedNames = new Set([
   ADAPTIVE_TEST_GROUP,
 ])
 
+export const isSyncStatus = (name: string, server?: unknown) =>
+  name === '同步状态（仅展示）' ||
+  name === 'cva-sync-status' ||
+  name.startsWith('仅展示 · UID ') ||
+  (typeof server === 'string' && /^sync\.invalid\.?$/i.test(server.trim()))
+
 export const adaptiveExit = (runtime?: IConfigData | null) => {
   const groups = (runtime as Record<string, unknown> | null | undefined)?.[
     'proxy-groups'
@@ -49,7 +55,7 @@ export const adaptiveExit = (runtime?: IConfigData | null) => {
   if (!Array.isArray(exits) || exits.length !== 2 || !exits.includes('DIRECT'))
     return
   const node: unknown = exits.find((name: unknown) => name !== 'DIRECT')
-  return typeof node === 'string' ? node : undefined
+  return typeof node === 'string' && !isSyncStatus(node) ? node : undefined
 }
 
 const pinnedDomains = [
@@ -117,7 +123,8 @@ function checkNode(
     !name ||
     name !== name.trim() ||
     /[,\p{Cc}\p{Zl}\p{Zp}]/u.test(name) ||
-    reservedNames.has(name.toUpperCase())
+    reservedNames.has(name.toUpperCase()) ||
+    isSyncStatus(name, definition?.server)
   ) {
     return { ...result, issue: 'nameConflict' }
   }
@@ -215,7 +222,8 @@ export const adaptiveNodes = (
       if (
         typeof name !== 'string' ||
         !name ||
-        reservedNames.has(name.toUpperCase())
+        reservedNames.has(name.toUpperCase()) ||
+        isSyncStatus(name, definition.server)
       )
         continue
       if (

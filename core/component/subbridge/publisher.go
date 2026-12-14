@@ -50,7 +50,17 @@ type database struct {
 	Version                         uint64
 	ManualRevision                  uint64
 	Updated                         string
+	SyncUserID, SyncedAt            string
+	SyncFailed, OnlyProtected       bool
+	LinkRevision                    uint64
 	Records                         map[string]map[string]destination
+}
+
+func (d *database) clearReceipt() {
+	d.Version, d.Updated = 0, ""
+	d.SyncUserID, d.SyncedAt = "", ""
+	d.SyncFailed, d.OnlyProtected = false, false
+	d.LinkRevision++
 }
 
 func (d *database) target() endpoint {
@@ -74,6 +84,7 @@ type Publisher struct {
 	ops                sync.Mutex
 	disk               sync.Mutex
 	file               string
+	localID            string
 	scope              func() string
 	data               database
 	client             *http.Client
@@ -115,6 +126,12 @@ func OpenPublisher(file, localBase string, scope func() string) (*Publisher, err
 		d.Remote.Base != "" && ValidateSite(d.Remote.Base, d.Remote.Write, d.Remote.Read) != nil {
 		return nil, errors.New("invalid publisher state")
 	}
+	if !validReceipt(d.SyncUserID, d.SyncedAt) {
+		return nil, errors.New("invalid publisher sync receipt")
+	}
+	if d.SyncFailed {
+		p.remoteErr = "上次同步失败，请检查发布设置并重试"
+	}
 	for id, entries := range d.Records {
 		if !validScope(id) || entries == nil {
 			return nil, errors.New("invalid stored scope")
@@ -154,8 +171,22 @@ func OpenPublisher(file, localBase string, scope func() string) (*Publisher, err
 	return p, nil
 }
 func (p *Publisher) LocalSite(file string) (http.Handler, error) {
+	p.mu.Lock()
 	d := p.data.Local
-	return NewSite(file, d.Write, d.Read, d.Base)
+	p.mu.Unlock()
+	site, err := NewSite(file, d.Write, d.Read, d.Base)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	p.localID = site.(*ruleSite).displayID()
+	if p.data.Remote.Base == "" && p.data.SyncUserID != "" && p.data.SyncUserID != p.localID {
+		p.data.clearReceipt()
+		p.remoteErr = ""
+		p.changed()
+	}
+	p.mu.Unlock()
+	return site, nil
 }
 func periods(upload, pull int) bool {
 	return upload >= 1 && upload <= 10080 && pull >= 1 && pull <= 43200
@@ -411,15 +442,12 @@ func (p *Publisher) apply(a Action, current string) error {
 				return errors.New("请使用 HTTPS 网站及不同的读写密钥（各 32–256 位字母、数字、_ 或 -）")
 			}
 		}
-		if d.PendingRevoke && (t.Base != d.Remote.Base || a.Enabled) {
-			return errors.New("请先完成原网站撤回，再更换网站或开启定时发布")
+		if d.PendingRevoke && (t != d.Remote || a.Enabled) {
+			return errors.New("请先完成原账号撤回。如需更换密钥，请先停用并重新开启本机服务，再核对原账号并手动撤回")
 		}
 		if t != d.Remote {
-			if t.Base != d.Remote.Base {
-				d.EmptyOK = false
-			}
-			d.Version = 0
-			d.Updated = ""
+			d.EmptyOK = false
+			d.clearReceipt()
 			p.remoteErr = ""
 		}
 		d.Remote = t
@@ -551,12 +579,38 @@ func (p *Publisher) state(includeRows bool) map[string]any {
 	if p.saveErr != "" {
 		problem = p.saveErr
 	}
-	return map[string]any{"status": status, "error": problem, "scope": current, "bound": d.Bound, "uploadMinutes": d.Upload, "pullMinutes": d.Pull, "enabled": d.Enabled, "site": d.target().Base, "local": d.Remote.Base == "", "updated": d.Updated, "version": d.Version, "rules": rows}
+	state := map[string]any{"status": status, "error": problem, "scope": current, "bound": d.Bound, "uploadMinutes": d.Upload, "pullMinutes": d.Pull, "enabled": d.Enabled, "site": d.target().Base, "local": d.Remote.Base == "", "updated": d.Updated, "version": d.Version, "rules": rows}
+	id := p.syncID()
+	if id != "" {
+		state["syncUserId"] = id
+	}
+	if d.SyncedAt != "" {
+		state["syncedAt"] = d.SyncedAt
+	}
+	if includeRows {
+		state["linkRevision"] = d.LinkRevision
+		state["onlyProtected"] = d.OnlyProtected
+		state["versionText"] = strconv.FormatUint(d.Version, 10)
+	}
+	return state
 }
+
+func (p *Publisher) syncID() string {
+	if p.data.Remote.Base == "" {
+		return p.localID
+	}
+	return p.data.SyncUserID
+}
+
 func (p *Publisher) Links() (map[string]string, int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	d := p.data.target()
 	root := d.Base + "/s/" + d.Read + "/"
-	return map[string]string{"direct": root + "direct.yaml", "proxy": root + "proxy.yaml", "shadow": root + "shadow.conf", "example": "/api/example.yaml"}, p.data.Pull * 60
+	links := map[string]string{"direct": root + "direct.yaml", "proxy": root + "proxy.yaml", "shadow": root + "shadow.conf", "example": "/api/example.yaml"}
+	if p.syncID() != "" {
+		links["sync"] = root + "sync.yaml"
+		links["syncShadow"] = root + "sync.txt"
+	}
+	return links, p.data.Pull * 60
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	C "github.com/metacubex/mihomo/constant"
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/net/idna"
 )
@@ -152,7 +153,21 @@ func renderHost(value string) (string, error) {
 // MihomoExample is a merge fragment, not a replacement subscription. Existing
 // explicit manual routes must precede these provider rules in the user's file.
 func MihomoExample(directURL, proxyURL, selected string, intervalSeconds int) ([]byte, error) {
-	for _, raw := range []string{directURL, proxyURL} {
+	return mihomoExample(directURL, proxyURL, "", selected, intervalSeconds)
+}
+
+// Example uses a single locked view of the current credentials and interval.
+func (p *Publisher) Example(selected string) ([]byte, error) {
+	links, seconds := p.Links()
+	return mihomoExample(links["direct"], links["proxy"], links["sync"], selected, seconds)
+}
+
+func mihomoExample(directURL, proxyURL, syncURL, selected string, intervalSeconds int) ([]byte, error) {
+	urls := []string{directURL, proxyURL}
+	if syncURL != "" {
+		urls = append(urls, syncURL)
+	}
+	for _, raw := range urls {
 		parsed, err := url.Parse(raw)
 		if err != nil || parsed == nil || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
 			parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" || strings.ContainsAny(raw, "\r\n\x00") {
@@ -168,7 +183,7 @@ func MihomoExample(directURL, proxyURL, selected string, intervalSeconds int) ([
 	if intervalSeconds < 60 || intervalSeconds > 86400*30 {
 		return nil, fmt.Errorf("update interval must be between 60 and 2592000 seconds")
 	}
-	if selected == "" || strings.TrimSpace(selected) != selected || strings.ContainsAny(selected, ",\r\n\x00") {
+	if selected == "" || C.IsSyncStatus(selected, "") || strings.TrimSpace(selected) != selected || strings.ContainsAny(selected, ",\r\n\x00") {
 		return nil, fmt.Errorf("invalid existing exit name")
 	}
 	for _, c := range selected {
@@ -181,12 +196,13 @@ func MihomoExample(directURL, proxyURL, selected string, intervalSeconds int) ([
 		return nil, fmt.Errorf("select an existing proxy node or manual proxy group")
 	}
 	type provider struct {
-		Type     string `yaml:"type"`
-		Behavior string `yaml:"behavior"`
-		Format   string `yaml:"format"`
-		URL      string `yaml:"url"`
-		Interval int    `yaml:"interval"`
-		Proxy    string `yaml:"proxy,omitempty"`
+		Type        string          `yaml:"type"`
+		Behavior    string          `yaml:"behavior,omitempty"`
+		Format      string          `yaml:"format,omitempty"`
+		HealthCheck map[string]bool `yaml:"health-check,omitempty"`
+		URL         string          `yaml:"url"`
+		Interval    int             `yaml:"interval"`
+		Proxy       string          `yaml:"proxy,omitempty"`
 	}
 	// Never let a loopback-only download URL reach the selected proxy.
 	// A remote rule origin continues to use the client's normal outbound rules.
@@ -199,6 +215,8 @@ func MihomoExample(directURL, proxyURL, selected string, intervalSeconds int) ([
 		return entry
 	}
 	configuration := struct {
+		Status    map[string]provider `yaml:"proxy-providers,omitempty"`
+		Groups    []map[string]any    `yaml:"proxy-groups,omitempty"`
 		Providers map[string]provider `yaml:"rule-providers"`
 		Rules     []string            `yaml:"rules"`
 	}{
@@ -212,9 +230,19 @@ func MihomoExample(directURL, proxyURL, selected string, intervalSeconds int) ([
 			"MATCH," + selected,
 		},
 	}
+	if syncURL != "" {
+		display := location(syncURL)
+		display.Behavior, display.Format = "", ""
+		display.HealthCheck = map[string]bool{"enable": false}
+		configuration.Status = map[string]provider{C.SyncStatusProvider: display}
+		configuration.Groups = []map[string]any{{
+			"name": C.SyncStatusGroup, "type": "select", "use": []string{C.SyncStatusProvider},
+			"empty-fallback": "REJECT",
+		}}
+	}
 	output, err := yaml.Marshal(configuration)
 	if err != nil {
 		return nil, err
 	}
-	return append([]byte("# Merge into your existing configuration; no nodes are included.\n# Keep explicit manual routes first; place MATCH last, after your other rules.\n"), output...), nil
+	return append([]byte("# Merge into your existing configuration; keep the display group out of all traffic paths.\n# Keep explicit manual routes first; place MATCH last, after your other rules.\n"), output...), nil
 }

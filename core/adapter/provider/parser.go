@@ -62,7 +62,7 @@ func ParseProxyProvider(name string, mapping map[string]any, tunnel C.Tunnel) (P
 	}
 
 	var hcInterval uint
-	if schema.HealthCheck.Enable {
+	if schema.HealthCheck.Enable && name != C.SyncStatusProvider {
 		if schema.HealthCheck.Interval == 0 {
 			schema.HealthCheck.Interval = 300
 		}

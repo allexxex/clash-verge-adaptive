@@ -1,6 +1,6 @@
 # Rebuild the adaptive desktop and publisher
 
-Version 0.1.0 builds the GUI and the modified Mihomo core from this repository. Both binaries carry the same version. The Windows manager and the Cloudflare origin are separate projects. The [build guide](BUILD-AND-RELEASE.md) lists the seven targets, prerequisites, and release checks. [User instructions](USAGE.md) cover activation and import.
+Version 0.1.1 builds the GUI and the modified Mihomo core from this repository. Both binaries carry the same version. The Windows manager and the Cloudflare origin are separate projects. The [build guide](BUILD-AND-RELEASE.md) lists the seven targets, prerequisites, and release checks. [User instructions](USAGE.md) cover activation and import.
 
 ## Windows x64
 

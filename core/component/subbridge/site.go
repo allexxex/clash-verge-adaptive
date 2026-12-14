@@ -16,20 +16,24 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type ruleSite struct {
-	mu        sync.RWMutex
-	path      string
-	writeHash [sha256.Size]byte
-	readHash  [sha256.Size]byte
-	basePath  string
-	updateURL string
-	current   *siteVersion
+	mu         sync.RWMutex
+	path       string
+	writeHash  [sha256.Size]byte
+	readHash   [sha256.Size]byte
+	basePath   string
+	updateURL  string
+	syncUserID string
+	now        func() time.Time
+	current    *siteVersion
 }
 
 type siteVersion struct {
 	snapshot Snapshot
+	syncedAt time.Time
 	json     []byte
 	files    map[string][]byte
 }
@@ -48,24 +52,26 @@ func NewSite(path, writeToken, readToken, publicBase string) (http.Handler, erro
 	base.RawPath = ""
 	s := &ruleSite{
 		path: path, writeHash: sha256.Sum256([]byte(writeToken)), readHash: sha256.Sum256([]byte(readToken)),
-		basePath: base.Path,
+		basePath: base.Path, now: time.Now,
 	}
 	base.Path += "/s/" + readToken + "/shadow.conf"
 	s.updateURL = base.String()
 	data, err := LoadState(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return s, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, errors.New("cannot restore site state")
 	}
-	snapshot, err := decodeSiteSnapshot(data)
-	if err != nil {
-		return nil, errors.New("invalid saved site snapshot")
+	if err == nil {
+		snapshot, err := decodeSiteSnapshot(data)
+		if err != nil {
+			return nil, errors.New("invalid saved site snapshot")
+		}
+		s.current, err = s.prepare(snapshot)
+		if err != nil {
+			return nil, errors.New("cannot restore site artifacts")
+		}
 	}
-	s.current, err = s.prepare(snapshot)
-	if err != nil {
-		return nil, errors.New("cannot restore site artifacts")
+	if err := s.restoreSync(); err != nil {
+		return nil, errors.New("cannot restore site sync status")
 	}
 	return s, nil
 }
@@ -121,7 +127,7 @@ func (s *ruleSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.basePath != "" && strings.HasPrefix(path, s.basePath+"/") {
 		path = strings.TrimPrefix(path, s.basePath)
 	}
-	if path == "/v1/rules" {
+	if path == "/v1/rules" || path == "/v1/rules/confirm" {
 		w.Header().Set("Cache-Control", "no-store")
 		provided := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || !siteTokenEqual(provided, s.writeHash) {
@@ -129,6 +135,16 @@ func (s *ruleSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("X-Read-Hash", hex.EncodeToString(s.readHash[:]))
+		w.Header().Set("X-CVA-Sync-User", s.syncUserID)
+		if path == "/v1/rules/confirm" {
+			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", "POST")
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			s.confirm(w, r)
+			return
+		}
 		switch r.Method {
 		case http.MethodGet:
 			s.mu.RLock()
@@ -138,6 +154,7 @@ func (s *ruleSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				http.NotFound(w, r)
 				return
 			}
+			current.setSyncHeader(w)
 			serveSiteBytes(w, r, current.json, "application/json")
 		case http.MethodPut:
 			s.put(w, r)
@@ -160,6 +177,10 @@ func (s *ruleSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	current := s.current
 	s.mu.RUnlock()
+	if parts[2] == "sync.yaml" || parts[2] == "sync.txt" {
+		s.serveSync(w, r, current, parts[2])
+		return
+	}
 	if current == nil {
 		http.NotFound(w, r)
 		return
@@ -231,6 +252,7 @@ func (s *ruleSite) put(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	if current := s.current; current != nil {
 		if snapshot.Version == current.snapshot.Version && snapshot.Digest == current.snapshot.Digest && snapshot.Scope == current.snapshot.Scope {
+			current.setSyncHeader(w)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -239,11 +261,16 @@ func (s *ruleSite) put(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := s.saveSync(prepared); err != nil {
+		http.Error(w, "sync status storage unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	if err := SaveState(s.path, prepared.json); err != nil {
 		http.Error(w, "snapshot storage unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	s.current = prepared
+	prepared.setSyncHeader(w)
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -100,8 +100,7 @@ func handler(p *subbridge.Publisher, auth *access) http.Handler {
 			links["example"] = "http://" + host + links["example"]
 			_ = enc.Encode(links)
 		case "GET /api/example.yaml":
-			links, seconds := p.Links()
-			body, err := subbridge.MihomoExample(links["direct"], links["proxy"], "手选代理组", seconds)
+			body, err := p.Example("手选代理组")
 			if err != nil {
 				fail("生成模板失败")
 				return

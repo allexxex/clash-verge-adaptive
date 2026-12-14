@@ -70,6 +70,26 @@ func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, provide
 	}
 
 	groupName := groupOption.Name
+	if groupName == C.SyncStatusGroup {
+		if groupOption.Type != "select" || len(groupOption.Use) != 1 || groupOption.Use[0] != C.SyncStatusProvider ||
+			len(groupOption.Proxies) != 0 || groupOption.IncludeAll || groupOption.IncludeAllProxies || groupOption.IncludeAllProviders {
+			return nil, errors.New("sync status must select only its display provider")
+		}
+		// Never inherit COMPATIBLE (direct) while the first download is pending.
+		groupOption.EmptyFallback = "REJECT"
+		groupOption.URL = ""
+	} else {
+		for _, name := range groupOption.Use {
+			if name == C.SyncStatusProvider {
+				return nil, errors.New("sync status provider cannot be used for routing")
+			}
+		}
+		for _, name := range groupOption.Proxies {
+			if name == C.SyncStatusGroup {
+				return nil, errors.New("sync status display cannot be used for routing")
+			}
+		}
+	}
 	var fallbackOption FallbackOption
 	if groupOption.Type == "fallback" {
 		if err := decoder.Decode(config, &fallbackOption); err != nil {
@@ -91,6 +111,9 @@ func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, provide
 
 	if groupOption.EmptyFallback == "" {
 		groupOption.EmptyFallback = "COMPATIBLE"
+		if groupOption.IncludeAll && providersMap[C.SyncStatusProvider] != nil && len(AllProviders) == 0 {
+			groupOption.EmptyFallback = "REJECT"
+		}
 	}
 	emptyFallback, ok := proxyMap[groupOption.EmptyFallback]
 	if !ok {

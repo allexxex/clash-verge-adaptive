@@ -11,12 +11,16 @@
     direct: '直连规则',
     proxy: '代理规则',
     shadow: 'Shadowrocket 规则配置',
+    sync: 'Mihomo 同步状态',
+    syncShadow: 'Shadowrocket 同步状态',
     example: 'Mihomo 接入示例',
   }
   const fileNames = {
     direct: 'adaptive-direct.yaml',
     proxy: 'adaptive-proxy.yaml',
     shadow: 'adaptive-shadowrocket.conf',
+    sync: 'sync.yaml',
+    syncShadow: 'sync.txt',
     example: 'adaptive-mihomo-example.yaml',
   }
   const pages = { manual: 0, learned: 0, withdrawn: 0 }
@@ -47,12 +51,12 @@
   const unavailable = () => !state || !online || busy
   const integer = (value, min, max) =>
     Number.isInteger(value) && value >= min && value <= max
-  const timestamp = (value) => {
-    if (!value) return '尚未成功上传'
-    const date = new Date(value)
-    return Number.isNaN(date.getTime())
-      ? String(value)
-      : date.toLocaleString('zh-CN', { hour12: false })
+  const timestamp = ({ syncedAt, version }) => {
+    if (!version) return '待首次同步'
+    const ms = Date.parse(syncedAt)
+    if (!Number.isFinite(ms)) return '同步时间未知'
+    const date = new Date(ms + 8 * 3600 * 1000)
+    return date.toISOString().slice(0, 19).replace('T', ' ') + ' UTC+8'
   }
 
   function notify(message, error = false) {
@@ -102,7 +106,7 @@
     }
     if (response.status === 401 || response.status === 403)
       throw new APIError(
-        '管理会话已失效，请通过本地 admin.url 重新打开管理页。',
+        '管理会话已失效，请在 Clash 自适应面板中重新打开管理页。',
         response.status,
       )
     let result
@@ -231,7 +235,7 @@
               port: rule.port,
               scope: state?.scope ?? '',
             },
-            '规则已修改。请上传规则，并在客户端更新后验证。',
+            '规则已修改。可等待定时上传或点「立即上传规则」，接收端刷新后再验证。',
           )
         })
         actionCell.append(button)
@@ -275,7 +279,10 @@
     if (!next || typeof next.status !== 'string' || !Array.isArray(next.rules))
       throw new APIError('服务状态格式不完整，尚未应用任何默认设置。')
     const scopeChanged = state?.scope !== next.scope
-    const siteChanged = state?.site !== next.site
+    const siteChanged =
+      state?.site !== next.site ||
+      state?.linkRevision !== next.linkRevision ||
+      state?.syncUserId !== next.syncUserId
     state = next
     online = true
     if (scopeChanged) {
@@ -312,13 +319,29 @@
     )
     text('access-badge', next.local ? '本机回环验收' : '远程规则网站')
     text('site-kind', next.local ? '本机网站' : '远程 HTTPS')
-    text('last-published', timestamp(next.updated))
+    text('sync-user', next.syncUserId || (next.version ? '网站未提供' : '待网站确认'))
+    text('last-published', timestamp(next))
+    const supportsStatus = Boolean(next.syncUserId)
+    for (const el of document.querySelectorAll('[data-sync-only]'))
+      el.hidden = !supportsStatus
+    byId('no-sync-info').hidden = supportsStatus
+    text(
+      'no-sync-info',
+      next.version
+        ? '当前网站未提供同步状态。原有规则链接仍可使用。'
+        : '请先同步一次，确认网站支持后即可复制状态订阅链接。',
+    )
     text(
       'upload-interval',
       `${next.uploadMinutes} 分钟${next.enabled ? '' : '（未开启）'}`,
     )
     text('pull-interval', `${next.pullMinutes} 分钟（示例设置）`)
-    text('rule-version', next.version)
+    text(
+      'rule-version',
+      next.version
+        ? 'v' + (next.versionText || next.version) + (next.onlyProtected ? ' · 仅保护规则' : '')
+        : '—',
+    )
     text('current-scope', shortScope(next.scope))
     text('bound-scope', next.bound ? shortScope(next.bound) : '尚未授权')
     text('bound-badge', matched ? '已授权当前环境' : '待核对授权')
@@ -421,7 +444,9 @@
   async function getLinks() {
     const result = await request('/api/links')
     return Object.fromEntries(
-      Object.keys(linkNames).map((key) => [key, safeLink(result?.[key])]),
+      Object.keys(linkNames)
+        .filter((key) => state.syncUserId || !['sync', 'syncShadow'].includes(key))
+        .map((key) => [key, safeLink(result?.[key])]),
     )
   }
 
@@ -452,18 +477,18 @@
       )
         return
       if (action === 'show') {
-        for (const name of Object.keys(linkNames))
-          byId(`link-${name}`).value = links[name]
+        for (const [name, value] of Object.entries(links))
+          byId(`link-${name}`).value = value
         byId('sensitive-links').hidden = false
         text('show-links', '隐藏敏感规则链接')
       } else if (action === 'copy') {
-        await copy(links[key])
+        await copy(safeLink(links[key]))
         notify(
           `${linkNames[key]}链接已复制。链接含读取令牌，请只用于你自己的设备。`,
         )
       } else {
         const link = document.createElement('a')
-        link.href = links[key]
+        link.href = safeLink(links[key])
         link.download = fileNames[key]
         link.target = '_blank'
         link.rel = 'noopener noreferrer'
@@ -550,7 +575,9 @@
         pullMinutes,
         enabled: byId('upload-enabled').checked,
       },
-      '发布设置已保存。请确认当前环境授权，再上传规则。',
+      byId('upload-enabled').checked
+        ? '已开启定时上传。授权当前环境并产生可分享的规则后，首次同步也会自动完成。'
+        : '已保存，定时上传已关闭。若要手动同步，请先授权当前环境，再点「立即上传规则」。',
       () => {
         settingsDirty = false
         byId('write-token').value = ''
@@ -584,7 +611,7 @@
       if (!scoped()) return
       void act(
         { action: 'publish', scope: state.scope },
-        '规则已上传。请让客户端更新规则，再验证直连与手选代理。',
+        '同步完成。请让客户端更新规则，再验证直连与手选代理。',
       )
     })
   byId('rule-form').addEventListener('submit', (event) => {
@@ -607,7 +634,7 @@
         port,
         path: byId('rule-path').value,
       },
-      '手动规则已保存。请上传规则，并在客户端更新后验证。',
+      '手动规则已保存。可等待定时上传或点「立即上传规则」，接收端刷新后再验证。',
       () => {
         byId('rule-host').value = ''
       },

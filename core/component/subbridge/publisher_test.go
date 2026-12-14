@@ -166,6 +166,11 @@ func TestPublisherVersionsRetryAndRevocation(t *testing.T) {
 	if p.Action(Action{Action: "revoke"}) == nil || p.data.Enabled || !p.data.PendingRevoke {
 		t.Fatal("pending revoke was lost")
 	}
+	other := remoteAction(server.URL)
+	other.Enabled, other.ReadToken, other.WriteToken = false, strings.Repeat("a", 32), strings.Repeat("b", 32)
+	if p.Action(other) == nil || p.data.Remote.Read != testReadToken || !p.data.PendingRevoke {
+		t.Fatal("pending withdrawal must not follow a change of account")
+	}
 	q, e := OpenPublisher(p.file, p.data.Local.Base, p.scope)
 	if e != nil {
 		t.Fatal(e)

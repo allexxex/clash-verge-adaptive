@@ -21,6 +21,16 @@
        scripts-workflow/group_platforms.sh regroups, --check verifies
      HTML comments are stripped by the update dialog's sanitizer and hidden on
      GitHub, so they never reach users. -->
+## v0.1.1
+
+<details>
+<summary><strong> ✨ 新增功能 </strong></summary>
+
+- 新增「同步状态（仅展示）」，可在节点列表查看同步用户 ID、最近成功时间和规则版本
+- 支持在规则未变化时确认同步，失败时保留上次成功记录
+
+</details>
+
 ## v0.1.0
 
 <details>

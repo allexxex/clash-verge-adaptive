@@ -3,19 +3,32 @@ import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { extraName, validateExtra } from './adaptive-extra.mjs'
-import { releaseLayout, verifySignature } from './adaptive-publication.mjs'
+import { releaseLayout, verifySignature as verify } from './adaptive-publication.mjs'
+
+const readSource = name => readFile(new URL('../' + name, import.meta.url), 'utf8')
+const pkg = JSON.parse(await readSource('package.json'))
+const version = pkg.version.split(/[+-]/)[0]
+
+test('package, Tauri and locked desktop versions agree', async () => {
+  assert.equal(JSON.parse(await readSource('src-tauri/tauri.conf.json')).version, pkg.version)
+  for (const file of ['src-tauri/Cargo.toml', 'Cargo.lock']) {
+    const app = (await readSource(file)).match(/^name = "clash-verge"\r?\nversion = "([^"]+)"$/m)
+    assert.equal(app?.[1], pkg.version, file)
+  }
+})
 
 test('the public release has the complete Windows, macOS and Linux distribution matrix', () => {
-  const rows = releaseLayout('0.1.0')
+  const rows = releaseLayout(version)
   assert.equal(rows.length, 14)
   assert.equal(new Set(rows.map(r => r.target)).size, 7)
   assert.deepEqual(['.exe', '.dmg', '.app.tar.gz', '.deb', '.rpm'].map(suffix => rows.filter(r => r.name.endsWith(suffix)).length), [4, 2, 2, 3, 3])
   assert.equal(rows.filter(r => r.sign).length, 8)
   assert.equal(new Set(rows.flatMap(r => r.platforms)).size, 11)
   assert.ok(rows.every(r => r.name.startsWith('Clash.Verge.Adaptive') && !r.name.includes('/')))
-  assert.throws(() => releaseLayout('../0.1.0'))
-  assert.throws(() => releaseLayout('0.1.0-rc.1'))
-  assert.throws(() => extraName('i686-pc-windows-msvc', '0.1.0'))
+  assert.ok(rows.every(r => r.name.includes('_' + version + '_') || r.name.includes('-' + version + '-1.')))
+  assert.throws(() => releaseLayout('../' + version))
+  assert.throws(() => releaseLayout(version + '-rc.1'))
+  assert.throws(() => extraName('i686-pc-windows-msvc', version))
 })
 
 test('the WebView2 fixed-runtime overlay does not inherit bootstrapper-only options', async () => {
@@ -32,7 +45,6 @@ test('the WebView2 fixed-runtime overlay does not inherit bootstrapper-only opti
 test('a standard installer or wrong Microsoft runtime cannot stand in for a fixed installer', async () => {
   const lock = JSON.parse(await readFile(new URL('./adaptive-webview2.json', import.meta.url)))
   const target = 'aarch64-pc-windows-msvc'
-  const version = '0.1.0'
   const manifest = {
     target, version, requiredFiles: [{ path: 'app/clash-verge-adaptive.exe', sha256: 'a'.repeat(64) }],
     artifacts: [{ kind: 'installer-exe', sha256: 'b'.repeat(64), size: 50000000 }],
@@ -57,14 +69,14 @@ test('a Tauri signature is bound to its content, signer, filename and version', 
   const digest = createHash('blake2b512').update('test archive').digest()
   const raw = sign(null, digest, privateKey)
   const signature = encode(Buffer.concat([Buffer.from('ED'), id, raw]))
-  const comment = 'timestamp:1780000000\tfile:payload.exe\tversion:0.1.0'
+  const comment = 'timestamp:1780000000\tfile:payload.exe\tversion:' + version
   const global = encode(sign(null, Buffer.concat([raw, Buffer.from(comment)]), privateKey))
   const encoded = text => encode(['untrusted comment: test', signature, 'trusted comment: ' + text, global].join('\n') + '\n')
-  const verify = (hash, name, version, data, pk) => verifySignature(hash, name, version, data, pk)
-  verify(digest, 'payload.exe', '0.1.0', encoded(comment), pub)
-  assert.throws(() => verify(randomBytes(64), 'payload.exe', '0.1.0', encoded(comment), pub))
-  assert.throws(() => verify(digest, 'other.exe', '0.1.0', encoded(comment), pub))
-  assert.throws(() => verify(digest, 'payload.exe', '0.2.0', encoded(comment), pub))
-  assert.throws(() => verify(digest, 'payload.exe', '0.1.0', encoded(comment.replace('178', '179')), pub))
-  assert.throws(() => verify(digest, 'payload.exe', '0.1.0', encoded(comment), encode('invalid')))
+  const nextVersion = version.replace(/\d+$/, patch => String(Number(patch) + 1))
+  verify(digest, 'payload.exe', version, encoded(comment), pub)
+  assert.throws(() => verify(randomBytes(64), 'payload.exe', version, encoded(comment), pub))
+  assert.throws(() => verify(digest, 'other.exe', version, encoded(comment), pub))
+  assert.throws(() => verify(digest, 'payload.exe', nextVersion, encoded(comment), pub))
+  assert.throws(() => verify(digest, 'payload.exe', version, encoded(comment.replace('178', '179')), pub))
+  assert.throws(() => verify(digest, 'payload.exe', version, encoded(comment), encode('invalid')))
 })

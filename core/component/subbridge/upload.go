@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -39,7 +41,7 @@ func (p *Publisher) publish() error {
 	}
 	p.mu.Unlock()
 	current := func() bool { return p.lifetime.Err() == nil && (revoke || bound != "" && p.scope() == bound) }
-	var version uint64
+	var result publishResult
 	var err error
 	switch {
 	case !current():
@@ -48,19 +50,27 @@ func (p *Publisher) publish() error {
 		err = errors.New("尚无有效规则，保留网站当前版本。如需清空请使用撤回")
 	default:
 		if err = p.flush(); err == nil {
-			version, err = p.send(target, scope, rows, current)
+			result, err = p.send(target, scope, rows, current)
 		}
 	}
 	p.mu.Lock()
 	p.schedule(time.Now())
 	if err != nil {
 		p.remoteErr = err.Error()
+		if !d.SyncFailed {
+			d.SyncFailed = true
+			p.changed()
+		}
 		p.mu.Unlock()
+		_ = p.flush()
 		return err
 	}
 	p.remoteErr = ""
-	d.Version = version
-	d.Updated = time.Now().Format(time.RFC3339)
+	d.Version = result.version
+	d.SyncUserID, d.SyncedAt = result.userID, result.syncedAt
+	d.SyncFailed, d.OnlyProtected = false, len(rows) == 0
+	// The legacy manager reads Updated. Never synthesize a server timestamp.
+	d.Updated = result.syncedAt
 	if revoke {
 		d.PendingRevoke = false
 	}
@@ -69,81 +79,133 @@ func (p *Publisher) publish() error {
 	return p.flush()
 }
 
-func (p *Publisher) send(target endpoint, scope string, rules []Rule, current func() bool) (uint64, error) {
+type publishResult struct {
+	version          uint64
+	userID, syncedAt string
+}
+
+func validReceipt(id, at string) bool {
+	if id == "" {
+		return at == ""
+	}
+	if len(id) != 12 || strings.Trim(id, "0123456789ABCDEF") != "" {
+		return false
+	}
+	if at == "" {
+		return true
+	}
+	when, err := time.Parse(time.RFC3339Nano, at)
+	return err == nil && !when.IsZero() && (strings.HasSuffix(at, "Z") || strings.HasSuffix(at, "+00:00"))
+}
+
+type originResponse struct {
+	status           int
+	body             []byte
+	userID, syncedAt string
+}
+
+func (p *Publisher) requestOrigin(ctx context.Context, target endpoint, method, path string, data []byte) (originResponse, error) {
+	var result originResponse
+	req, err := http.NewRequestWithContext(ctx, method, target.Base+path, bytes.NewReader(data))
+	if err != nil {
+		return result, errors.New("网站地址无效")
+	}
+	req.Header.Set("User-Agent", "Clash-Verge-Adaptive-RulePublisher/1.0")
+	req.Header.Set("Authorization", "Bearer "+target.Write)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := p.client.Do(req)
+	if err != nil {
+		return result, errors.New("网站连接失败或超时，请检查 HTTPS 和网络")
+	}
+	defer res.Body.Close()
+	if res.StatusCode == 401 || res.StatusCode == 403 {
+		return result, errors.New("网站拒绝写密钥")
+	}
+	if len(res.Header.Values("X-Read-Hash")) != 1 || res.Header.Get("X-Read-Hash") != hash([]byte(target.Read)) {
+		return result, errors.New("请检查网站地址和读密钥，未确认接口身份")
+	}
+	result.userID = res.Header.Get("X-CVA-Sync-User")
+	result.syncedAt = res.Header.Get("X-CVA-Synced-At")
+	if len(res.Header.Values("X-CVA-Sync-User")) > 1 || len(res.Header.Values("X-CVA-Synced-At")) > 1 ||
+		!validReceipt(result.userID, result.syncedAt) {
+		return result, errors.New("网站返回的同步用户 ID 或时间无效")
+	}
+	result.status = res.StatusCode
+	result.body, err = io.ReadAll(io.LimitReader(res.Body, maxStateBytes+1))
+	if err != nil || len(result.body) > maxStateBytes {
+		return result, errors.New("网站响应不完整或过大")
+	}
+	return result, nil
+}
+
+func (p *Publisher) send(target endpoint, scope string, rules []Rule, current func() bool) (publishResult, error) {
+	var result publishResult
 	ctx, cancel := context.WithTimeout(p.lifetime, 18*time.Second)
 	defer cancel()
-	call := func(method string, data []byte) (int, []byte, error) {
-		req, e := http.NewRequestWithContext(ctx, method, target.Base+"/v1/rules", bytes.NewReader(data))
-		if e != nil {
-			return 0, nil, errors.New("网站地址无效")
-		}
-		req.Header.Set("User-Agent", "Clash-Verge-Adaptive-RulePublisher/1.0")
-		req.Header.Set("Authorization", "Bearer "+target.Write)
-		req.Header.Set("Content-Type", "application/json")
-		res, e := p.client.Do(req)
-		if e != nil {
-			return 0, nil, errors.New("网站连接失败或超时，请检查 HTTPS 和网络")
-		}
-		defer res.Body.Close()
-		if res.StatusCode == 401 || res.StatusCode == 403 {
-			return 0, nil, errors.New("网站拒绝写密钥")
-		}
-		if res.Header.Get("X-Read-Hash") != hash([]byte(target.Read)) {
-			return 0, nil, errors.New("请检查网站地址和读密钥，未确认接口身份")
-		}
-		body, e := io.ReadAll(io.LimitReader(res.Body, maxStateBytes+1))
-		if e != nil || len(body) > maxStateBytes {
-			return 0, nil, errors.New("网站响应不完整或过大")
-		}
-		return res.StatusCode, body, nil
-	}
-	status, body, e := call("GET", nil)
-	if e != nil {
-		return 0, e
+	get, err := p.requestOrigin(ctx, target, http.MethodGet, "/v1/rules", nil)
+	if err != nil {
+		return result, err
 	}
 	var prior Snapshot
-	switch status {
+	switch get.status {
 	case http.StatusNotFound:
 	case http.StatusOK:
-		prior, e = decodeSiteSnapshot(body)
-		if e != nil || ValidateSnapshot(prior) != nil {
-			return 0, errors.New("网站版本校验失败，暂停覆盖")
+		prior, err = decodeSiteSnapshot(get.body)
+		if err != nil {
+			return result, errors.New("网站版本校验失败，暂停覆盖")
 		}
 	default:
-		return 0, errors.New("读取网站版本失败")
+		return result, errors.New("读取网站版本失败")
 	}
 	if !current() {
-		return 0, errScope
+		return result, errScope
 	}
-	next, e := MakeSnapshot(scope, prior.Version+1, rules)
-	if e != nil {
-		return 0, errors.New("规则校验失败，未上传")
+	// Compare at the current version, including when the uint64 counter is full.
+	version := prior.Version
+	if version == 0 {
+		version = 1
 	}
-	if prior.Scope == scope && prior.Count == next.Count {
-		same := true
-		for i := range next.Rules {
-			if next.Rules[i] != prior.Rules[i] {
-				same = false
-				break
-			}
+	next, err := MakeSnapshot(scope, version, rules)
+	if err != nil {
+		return result, errors.New("规则校验失败，未上传")
+	}
+	method, path := http.MethodPut, "/v1/rules"
+	var payload any
+	if prior.Digest == next.Digest {
+		if get.userID == "" {
+			// Older sites know GET and PUT only.
+			return publishResult{version: prior.Version}, nil
 		}
-		if same {
-			return prior.Version, nil
+		method, path = http.MethodPost, "/v1/rules/confirm"
+		payload = struct {
+			Version string `json:"version"`
+			Digest  string `json:"digest"`
+		}{strconv.FormatUint(prior.Version, 10), prior.Digest}
+	} else {
+		if prior.Version == ^uint64(0) {
+			return result, errors.New("网站版本号已达上限")
 		}
+		next.Version = prior.Version + 1
+		next.Digest = next.digest()
+		payload = next
 	}
-	data, e := json.Marshal(next)
-	if e != nil || len(data) > maxStateBytes {
-		return 0, errors.New("规则超过 8 MiB 或编码失败")
+	data, err := json.Marshal(payload)
+	if err != nil || len(data) > maxStateBytes {
+		return result, errors.New("规则超过 8 MiB 或编码失败")
 	}
 	if !current() {
-		return 0, errScope
+		return result, errScope
 	}
-	status, _, e = call("PUT", data)
-	if e != nil {
-		return 0, e
+	ack, err := p.requestOrigin(ctx, target, method, path, data)
+	if err != nil {
+		return result, err
 	}
-	if status != http.StatusNoContent {
-		return 0, errors.New("网站未确认整版更新，请重试")
+	if ack.status == http.StatusConflict {
+		return result, errors.New("网站版本已改变，请重新同步")
 	}
-	return next.Version, nil
+	if ack.status != http.StatusNoContent || get.userID != "" && get.userID != ack.userID ||
+		ack.userID != "" && ack.syncedAt == "" {
+		return result, errors.New("网站未确认本次同步，请重试")
+	}
+	return publishResult{next.Version, ack.userID, ack.syncedAt}, nil
 }

@@ -168,6 +168,29 @@ describe('live adaptive exit', () => {
     expect(adaptiveExit(route(['SG 04', 'DIRECT']))).toBe('SG 04')
   })
 
+  it.each([
+    ['同步状态（仅展示）', '127.0.0.1'],
+    ['cva-sync-status', '127.0.0.1'],
+    ['仅展示 · UID 0123456789AB · 待首次同步', '127.0.0.1'],
+    ['renamed', 'SYNC.invalid.'],
+  ])('never offers or exports a status placeholder as %s', (name, server) => {
+    const { runtime, view } = fixture()
+    Object.assign(runtime.proxies[1], { name, server })
+    Object.assign(view.records.nat, {
+      name,
+      source: { kind: 'core', proxyName: name },
+    })
+    expect(
+      adaptiveNodes(runtime, view, basic.version).map((row) => row.node),
+    ).toEqual(['selected'])
+    expect(() => buildAdaptiveTestConfig(runtime, view, name, basic)).toThrow(
+      'nameConflict',
+    )
+    if (server === '127.0.0.1') {
+      expect(adaptiveExit(route(['DIRECT', name]))).toBeUndefined()
+    }
+  })
+
   it('never guesses a leaf from the subscription default', () => {
     expect(adaptiveExit(null)).toBeUndefined()
     expect(
