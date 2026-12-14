@@ -1356,6 +1356,7 @@ export interface TranslationResources {
         update: {
           actions: {
             goToRelease: string
+            install: string
             update: string
           }
           alerts: {
@@ -1367,6 +1368,9 @@ export interface TranslationResources {
           }
           messages: {
             available: string
+            failed: string
+            manual: string
+            verified: string
           }
           title: string
         }

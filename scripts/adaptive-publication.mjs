@@ -18,36 +18,46 @@ export function releaseLayout(version) {
   const base = 'Clash.Verge.Adaptive_' + version + '_'
   const result = []
   for (const [target, info] of Object.entries(targets)) {
-    const put = (kind, name, platforms = [], sign = platforms.length > 0) => result.push({ target, kind, name, platforms, sign })
-    const arch = info.arch === 'amd64' ? 'x86_64' : 'aarch64'
+    const put = (kind, name, platforms = []) => result.push({
+      target, kind, name, platforms, sign: platforms.length > 0, inlineOnly: info.os === 'linux' && info.arch !== 'amd64',
+    })
+    const arch = target.split('-')[0]
     if (info.os === 'windows') {
       put('installer-exe', base + (info.arch === 'amd64' ? 'x64' : 'arm64') + '-setup.exe',
         ['windows-' + arch, 'windows-' + arch + '-nsis'])
-      put('installer-fixed', extraName(target, version), [], true)
+      put('installer-fixed', extraName(target, version), ['windows-' + arch + '-fixed-nsis'])
     } else if (info.os === 'darwin') {
       put('installer-dmg', base + (info.arch === 'amd64' ? 'x64' : 'aarch64') + '.dmg')
       put('app-archive', extraName(target, version), ['darwin-' + arch, 'darwin-' + arch + '-app'])
     } else {
       const [deb, rpm] = linuxNames[info.arch]
-      put('installer-deb', base + deb + '.deb', info.arch === 'amd64' ? ['linux-x86_64', 'linux-x86_64-deb'] : [])
-      put('installer-rpm', 'Clash.Verge.Adaptive-' + version + '-1.' + rpm + '.rpm',
-        info.arch === 'amd64' ? ['linux-x86_64-rpm'] : [])
+      const linux = 'linux-' + arch
+      put('installer-deb', base + deb + '.deb', info.arch === 'amd64' ? [linux, linux + '-deb'] : [linux + '-deb'])
+      put('installer-rpm', 'Clash.Verge.Adaptive-' + version + '-1.' + rpm + '.rpm', [linux + '-rpm'])
     }
   }
   assert.equal(new Set(result.map(r => r.name)).size, 14)
-  assert.equal(result.filter(r => r.sign).length, 8)
+  assert.equal(result.filter(r => r.sign).length, 12)
+  assert.equal(result.filter(r => r.inlineOnly).length, 4)
+  assert.equal(new Set(result.flatMap(r => r.platforms)).size, 17)
   return result
 }
 
 export function verifySignature(digest, name, version, encoded, pub) {
-  const split = text => Buffer.from(text.trim(), 'base64').toString('utf8').trimEnd().split(/\r?\n/)
-  const keyRows = split(pub)
+  // Tauri rejects noncanonical base64 that Buffer.from would silently accept.
+  const decode = text => {
+    const bytes = Buffer.from(text, 'base64')
+    assert.equal(bytes.toString('base64'), text)
+    return bytes
+  }
+  const split = text => new TextDecoder('utf-8', { fatal: true }).decode(decode(text)).trimEnd().split(/\r?\n/)
+  const keyRows = split(pub.trim())
   const rows = split(encoded)
   assert.equal(keyRows.length, 2)
   assert.equal(rows.length, 4)
-  const key = Buffer.from(keyRows[1], 'base64')
-  const signature = Buffer.from(rows[1], 'base64')
-  const global = Buffer.from(rows[3], 'base64')
+  const key = decode(keyRows[1])
+  const signature = decode(rows[1])
+  const global = decode(rows[3])
   assert.equal(key.length, 42)
   assert.equal(signature.length, 74)
   assert.equal(global.length, 64)
@@ -67,12 +77,10 @@ export function verifySignature(digest, name, version, encoded, pub) {
   assert(verify(null, Buffer.concat([raw, comment]), publicKey, global), 'Invalid trusted comment')
 }
 
-async function signatureFor(file, version, pub) {
+async function verifyFile(file, version, signature, pub) {
   const digest = createHash('blake2b512')
   for await (const chunk of createReadStream(file)) digest.update(chunk)
-  const signature = (await fs.readFile(file + '.sig', 'utf8')).trim()
   verifySignature(digest.digest(), path.basename(file), version, signature, pub)
-  return signature
 }
 
 async function stage(layout, version, artifacts, dest, commit) {
@@ -100,16 +108,28 @@ async function stage(layout, version, artifacts, dest, commit) {
 
 async function finalize(layout, version, dest, create) {
   const key = await fs.readFile(keyFile, 'utf8')
+  const feed = path.join(dest, 'latest.json')
+  const existing = create ? null : JSON.parse(await fs.readFile(feed, 'utf8'))
   const platforms = {}
   const expected = ['latest.json']
+  const temporary = []
   const hashes = []
   for (const spec of layout) {
     expected.push(spec.name)
     const file = path.join(dest, spec.name)
     assert.ok((await fs.lstat(file)).isFile())
     if (!spec.sign) continue
-    expected.push(spec.name + '.sig')
-    const signature = await signatureFor(file, version, key)
+    if (!spec.inlineOnly) expected.push(spec.name + '.sig')
+    let signature
+    if (spec.inlineOnly && !create) {
+      signature = existing.platforms[spec.platforms[0]].signature
+    } else {
+      const sidecar = file + '.sig'
+      assert.ok((await fs.lstat(sidecar)).isFile())
+      signature = (await fs.readFile(sidecar, 'utf8')).trim()
+      if (spec.inlineOnly) temporary.push(spec.name + '.sig')
+    }
+    await verifyFile(file, version, signature, key)
     for (const platform of spec.platforms) {
       assert.ok(!platforms[platform])
       platforms[platform] = {
@@ -117,20 +137,23 @@ async function finalize(layout, version, dest, create) {
       }
     }
   }
-  const feed = path.join(dest, 'latest.json')
+  const notes = 'Clash Verge Adaptive ' + version + ' · 可手动或自动从自适应版 GitHub 仓库检查更新。' +
+    '签名验证通过并经你确认后，客户端和自适应内核一同升级。固定版 WebView2 使用独立升级包。'
   if (create) {
-    const notes = 'Clash Verge Adaptive ' + version + ' · 支持自适应节点测速，修复直连 Workers 同步超时。使用方法见 GitHub Release。'
+    assert.deepEqual((await fs.readdir(dest)).sort(), [...expected.slice(1), ...temporary].sort())
     const data = { version, notes, pub_date: new Date().toISOString(), platforms }
     await fs.writeFile(feed, JSON.stringify(data, null, 2) + '\n', { flag: 'wx' })
   }
-  const data = JSON.parse(await fs.readFile(feed, 'utf8'))
-  assert.equal(data.version, version)
-  assert.ok(Number.isFinite(Date.parse(data.pub_date)))
-  assert.deepEqual(data.platforms, platforms)
+  const data = existing ?? JSON.parse(await fs.readFile(feed, 'utf8'))
+  assert.equal(new Date(data.pub_date).toISOString(), data.pub_date)
+  assert.deepEqual(data, { version, notes, pub_date: data.pub_date, platforms })
+  // Keep Linux ARM signatures in the verified manifest only, retaining 23 public assets.
+  for (const name of temporary) await fs.unlink(path.join(dest, name))
   assert.deepEqual((await fs.readdir(dest)).sort(), expected.sort())
   for (const name of expected) hashes.push(await fileHash(path.join(dest, name)) + '  ' + name)
   if (create) await fs.writeFile(dest + '.SHA256SUMS.txt', hashes.join('\n') + '\n')
-  console.log('Verified', expected.length, 'assets, eight independent signatures and', Object.keys(platforms).length, 'updater endpoints')
+  console.log('Verified', expected.length, 'assets,', layout.filter(r => r.sign).length,
+    'independent signatures and', Object.keys(platforms).length, 'updater endpoints')
   console.log(hashes.join('\n'))
 }
 

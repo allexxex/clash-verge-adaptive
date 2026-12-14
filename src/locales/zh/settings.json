@@ -412,7 +412,7 @@
         "appLogMaxCount": "应用日志最大数量",
         "autoCloseConnections": "自动关闭连接",
         "autoSwitchSelectorGroup": "选择节点时联动代理组",
-        "autoCheckUpdate": "自动检查更新",
+        "autoCheckUpdate": "启动时和每天自动检查更新",
         "enableBuiltinEnhanced": "内置增强功能",
         "proxyLayoutColumns": "代理页布局列数",
         "autoLogClean": "自动清理日志",
@@ -441,11 +441,15 @@
     "update": {
       "title": "新版本 v{{version}}",
       "actions": {
-        "goToRelease": "前往发布页",
-        "update": "更新"
+        "goToRelease": "GitHub 手动下载",
+        "update": "下载并验证",
+        "install": "安装并重启"
       },
       "messages": {
-        "available": "有新版本可用"
+        "available": "有新版本可用",
+        "failed": "更新失败。请检查网络后重试，或从 GitHub 下载与当前架构和安装包类型一致的版本。",
+        "manual": "当前安装包仅支持手动更新。请从 GitHub 下载相同架构和包类型的版本。",
+        "verified": "签名验证通过。请保存工作，确认后将安装并重启应用。"
       },
       "alerts": {
         "note": "备注",

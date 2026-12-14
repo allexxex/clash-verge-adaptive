@@ -23,6 +23,16 @@ export const commands = {
     __TAURI_INVOKE<string[]>('get_network_interfaces'),
   getSystemHostname: () => __TAURI_INVOKE<string>('get_system_hostname'),
   restartApp: () => __TAURI_INVOKE<null>('restart_app'),
+  checkAppUpdate: () =>
+    __TAURI_INVOKE<AppUpdateInfo_Serialize | null>('check_app_update'),
+  downloadAppUpdate: (
+    version: string,
+    onEvent: Channel<DownloadEvent_Deserialize>,
+  ) =>
+    __TAURI_INVOKE<DownloadUpdateOutcome>('download_app_update', {
+      version,
+      onEvent,
+    }),
   installUpdate: (
     version: string,
     onEvent: Channel<DownloadEvent_Deserialize>,
@@ -205,6 +215,22 @@ export const commands = {
 }
 
 /* Types */
+export type AppUpdateInfo = AppUpdateInfo_Serialize | AppUpdateInfo_Deserialize
+
+export type AppUpdateInfo_Deserialize = {
+  version: string
+  currentVersion: string
+  body: string
+  manualUrl?: string | null
+}
+
+export type AppUpdateInfo_Serialize = {
+  version: string
+  currentVersion: string
+  body: string
+  manualUrl: string | null
+}
+
 export type AutoProxy = {
   enable: boolean
   url: string
@@ -278,16 +304,8 @@ export type DnsOverrideOutcome =
   | { status: 'applied' }
   | { status: 'confirmation_required'; source: string }
 
-/**
- *  Same wire shape as the updater plugin's JS `DownloadEvent`, plus `Installing` when the
- *  install starts.
- */
 export type DownloadEvent = DownloadEvent_Serialize | DownloadEvent_Deserialize
 
-/**
- *  Same wire shape as the updater plugin's JS `DownloadEvent`, plus `Installing` when the
- *  install starts.
- */
 export type DownloadEvent_Deserialize =
   | {
       event: 'Started'
@@ -304,10 +322,6 @@ export type DownloadEvent_Deserialize =
   | { event: 'Finished' }
   | { event: 'Installing' }
 
-/**
- *  Same wire shape as the updater plugin's JS `DownloadEvent`, plus `Installing` when the
- *  install starts.
- */
 export type DownloadEvent_Serialize =
   | {
       event: 'Started'
@@ -323,6 +337,11 @@ export type DownloadEvent_Serialize =
     }
   | { event: 'Finished' }
   | { event: 'Installing' }
+
+export type DownloadUpdateOutcome =
+  | 'downloaded'
+  | 'cancelled'
+  | 'update_changed'
 
 /**  Operation associated with a pending failure. */
 export type FailedOperation =

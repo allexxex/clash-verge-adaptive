@@ -17,13 +17,43 @@ test('package, Tauri and locked desktop versions agree', async () => {
   }
 })
 
+test('the desktop updater requires signed versions from the adaptive fork with the release key', async () => {
+  const { updater } = JSON.parse(await readSource('src-tauri/tauri.conf.json')).plugins
+  assert.equal(updater.pubkey, (await readSource('docs/adaptive-release.pub')).trim())
+  assert.equal(updater.requireSignedVersion, true)
+  assert.equal(updater.allowDowngrades, false)
+  assert.deepEqual(updater.endpoints, ['https://github.com/allexxex/clash-verge-adaptive/releases/latest/download/latest.json'])
+})
+
 test('the public release has the complete Windows, macOS and Linux distribution matrix', () => {
   const rows = releaseLayout(version)
   assert.equal(rows.length, 14)
   assert.equal(new Set(rows.map(r => r.target)).size, 7)
   assert.deepEqual(['.exe', '.dmg', '.app.tar.gz', '.deb', '.rpm'].map(suffix => rows.filter(r => r.name.endsWith(suffix)).length), [4, 2, 2, 3, 3])
-  assert.equal(rows.filter(r => r.sign).length, 8)
-  assert.equal(new Set(rows.flatMap(r => r.platforms)).size, 11)
+  assert.equal(rows.filter(r => r.sign).length, 12)
+  assert.equal(rows.filter(r => r.sign && !r.inlineOnly).length, 8)
+  const platforms = new Map(rows.flatMap(row => row.platforms.map(name => [name, row])))
+  assert.equal(platforms.size, 17)
+  for (const arch of ['x86_64', 'aarch64']) {
+    const standard = platforms.get('windows-' + arch)
+    assert.equal(standard.kind, 'installer-exe')
+    assert.equal(standard, platforms.get('windows-' + arch + '-nsis'))
+    const fixed = platforms.get('windows-' + arch + '-fixed-nsis')
+    assert.equal(fixed.target, standard.target)
+    assert.equal(fixed.name, extraName(arch + '-pc-windows-msvc', version))
+    const app = platforms.get('darwin-' + arch + '-app')
+    assert.equal(app, platforms.get('darwin-' + arch))
+    assert.equal(app.name, extraName(arch + '-apple-darwin', version))
+  }
+  assert.equal(platforms.get('linux-x86_64'), platforms.get('linux-x86_64-deb'))
+  for (const arch of ['x86_64', 'aarch64', 'armv7']) {
+    for (const type of ['deb', 'rpm']) {
+      const row = platforms.get('linux-' + arch + '-' + type)
+      assert.equal(row.target.split('-')[0], arch)
+      assert.equal(row.kind, 'installer-' + type)
+      assert.equal(row.inlineOnly, arch !== 'x86_64')
+    }
+  }
   assert.ok(rows.every(r => r.name.startsWith('Clash.Verge.Adaptive') && !r.name.includes('/')))
   assert.ok(rows.every(r => r.name.includes('_' + version + '_') || r.name.includes('-' + version + '-1.')))
   assert.throws(() => releaseLayout('../' + version))
@@ -74,6 +104,7 @@ test('a Tauri signature is bound to its content, signer, filename and version', 
   const encoded = text => encode(['untrusted comment: test', signature, 'trusted comment: ' + text, global].join('\n') + '\n')
   const nextVersion = version.replace(/\d+$/, patch => String(Number(patch) + 1))
   verify(digest, 'payload.exe', version, encoded(comment), pub)
+  assert.throws(() => verify(digest, 'payload.exe', version, encoded(comment) + '!', pub))
   assert.throws(() => verify(randomBytes(64), 'payload.exe', version, encoded(comment), pub))
   assert.throws(() => verify(digest, 'other.exe', version, encoded(comment), pub))
   assert.throws(() => verify(digest, 'payload.exe', nextVersion, encoded(comment), pub))

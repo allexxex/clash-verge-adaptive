@@ -412,7 +412,7 @@
         "appLogMaxCount": "Quantidade Máxima de Logs do Aplicativo",
         "autoCloseConnections": "Fechar Conexões Automaticamente",
         "autoSwitchSelectorGroup": "Alternar Grupo Select Automaticamente",
-        "autoCheckUpdate": "Verificar Atualizações Automaticamente",
+        "autoCheckUpdate": "Verificar atualizações ao iniciar e diariamente",
         "enableBuiltinEnhanced": "Ativar Aprimoramento Integrado",
         "proxyLayoutColumns": "Colunas do Layout de Proxy",
         "autoLogClean": "Limpeza Automática de Logs",
@@ -441,11 +441,15 @@
     "update": {
       "title": "Nova Versão v{{version}}",
       "actions": {
-        "goToRelease": "Ir para a Página da Release",
-        "update": "Atualizar"
+        "goToRelease": "Baixar no GitHub",
+        "update": "Baixar e verificar",
+        "install": "Instalar e reiniciar"
       },
       "messages": {
-        "available": "Uma nova versão está disponível"
+        "available": "Uma nova versão está disponível",
+        "failed": "Falha na atualização. Verifique a conexão ou baixe no GitHub um pacote do mesmo tipo e arquitetura.",
+        "manual": "Atualização manual necessária. Baixe no GitHub um pacote do mesmo tipo e arquitetura.",
+        "verified": "Assinatura verificada. Salve seu trabalho antes de instalar e reiniciar o aplicativo."
       },
       "alerts": {
         "note": "Nota",

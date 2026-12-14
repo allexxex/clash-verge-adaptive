@@ -1,11 +1,16 @@
 import { expect, it, vi } from 'vitest'
 
+import { checkAppUpdate } from './cmds'
 import { checkForUpdate } from './update'
 
-const transport = vi.hoisted(() => ({ check: vi.fn() }))
-vi.mock('@tauri-apps/plugin-updater', () => transport)
+vi.mock('./cmds', () => ({ checkAppUpdate: vi.fn() }))
 
-it('refuses an update check before contacting an upstream channel', async () => {
-  await expect(checkForUpdate()).rejects.toThrow('In-app updates are disabled')
-  expect(transport.check).not.toHaveBeenCalled()
+it('shares an in-flight app check but retries through the app IPC after failure', async () => {
+  const check = vi.mocked(checkAppUpdate)
+  check.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(null)
+  const first = checkForUpdate()
+  expect(checkForUpdate()).toBe(first)
+  await expect(first).rejects.toThrow('offline')
+  await expect(checkForUpdate()).resolves.toBeNull()
+  expect(check).toHaveBeenCalledTimes(2)
 })

@@ -412,7 +412,7 @@
         "appLogMaxCount": "App Log Max Count",
         "autoCloseConnections": "Auto Close Connections",
         "autoSwitchSelectorGroup": "Auto Switch Select Group",
-        "autoCheckUpdate": "Auto Check Update",
+        "autoCheckUpdate": "Check for updates at startup and daily",
         "enableBuiltinEnhanced": "Enable Builtin Enhanced",
         "proxyLayoutColumns": "Proxy Layout Columns",
         "autoLogClean": "Auto Log Clean",
@@ -441,11 +441,15 @@
     "update": {
       "title": "New Version v{{version}}",
       "actions": {
-        "goToRelease": "Go to Release Page",
-        "update": "Update"
+        "goToRelease": "Download on GitHub",
+        "update": "Download and verify",
+        "install": "Install and restart"
       },
       "messages": {
-        "available": "A new version is available"
+        "available": "A new version is available",
+        "failed": "Update failed. Check your connection and retry, or download the same architecture and package type on GitHub.",
+        "manual": "This package requires a manual update. Download the same architecture and package type on GitHub.",
+        "verified": "Signature verified. Save your work before installing and restarting the app."
       },
       "alerts": {
         "note": "Note",

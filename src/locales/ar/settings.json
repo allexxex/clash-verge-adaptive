@@ -412,7 +412,7 @@
         "appLogMaxCount": "App Log Max Count",
         "autoCloseConnections": "إغلاق الاتصالات تلقائيًا",
         "autoSwitchSelectorGroup": "تبديل مجموعة select تلقائيًا",
-        "autoCheckUpdate": "فحص التحديث تلقائيًا",
+        "autoCheckUpdate": "التحقق من التحديثات عند التشغيل ويوميًا",
         "enableBuiltinEnhanced": "تفعيل التحسين المدمج",
         "proxyLayoutColumns": "أعمدة عرض الوكيل",
         "autoLogClean": "تنظيف السجلات تلقائيًا",
@@ -441,11 +441,15 @@
     "update": {
       "title": "New Version v{{version}}",
       "actions": {
-        "goToRelease": "الانتقال إلى صفحة الإصدارات",
-        "update": "تحديث"
+        "goToRelease": "التنزيل من GitHub",
+        "update": "تنزيل وتحقق",
+        "install": "تثبيت وإعادة تشغيل"
       },
       "messages": {
-        "available": "يتوفّر إصدار جديد"
+        "available": "يتوفّر إصدار جديد",
+        "failed": "فشل التحديث. تحقّق من الاتصال أو نزّل حزمة بنفس المعمارية والنوع من GitHub.",
+        "manual": "تتطلب هذه الحزمة تحديثًا يدويًا. نزّل حزمة بنفس المعمارية والنوع من GitHub.",
+        "verified": "تم التحقق من التوقيع. احفظ عملك قبل التثبيت وإعادة تشغيل التطبيق."
       },
       "alerts": {
         "note": "ملاحظة",

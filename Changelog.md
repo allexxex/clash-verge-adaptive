@@ -21,6 +21,11 @@
        scripts-workflow/group_platforms.sh regroups, --check verifies
      HTML comments are stripped by the update dialog's sanitizer and hidden on
      GitHub, so they never reach users. -->
+## v0.1.3
+
+- 新增从自适应版 GitHub 仓库检查更新，可手动检查或开启自动检查
+- 新增更新包签名验证，确认安装后客户端与自适应内核一同升级
+
 ## v0.1.2
 
 - 新增自适应节点单独测速与全部测速，测试时保留手选节点

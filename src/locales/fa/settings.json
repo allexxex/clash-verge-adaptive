@@ -412,7 +412,7 @@
         "appLogMaxCount": "App Log Max Count",
         "autoCloseConnections": "بستن خودکار اتصالات",
         "autoSwitchSelectorGroup": "تغییر خودکار گروه select",
-        "autoCheckUpdate": "بررسی خودکار به‌روزرسانی",
+        "autoCheckUpdate": "بررسی به‌روزرسانی هنگام شروع و هر روز",
         "enableBuiltinEnhanced": "فعال کردن تقویت داخلی",
         "proxyLayoutColumns": "ستون چیدمان پراکسی",
         "autoLogClean": "پاکسازی خودکار لاگ",
@@ -441,11 +441,15 @@
     "update": {
       "title": "New Version v{{version}}",
       "actions": {
-        "goToRelease": "رفتن به صفحه انتشار",
-        "update": "به‌روزرسانی"
+        "goToRelease": "دریافت از GitHub",
+        "update": "دریافت و تأیید",
+        "install": "نصب و راه‌اندازی مجدد"
       },
       "messages": {
-        "available": "نسخه جدیدی در دسترس است"
+        "available": "نسخه جدیدی در دسترس است",
+        "failed": "به‌روزرسانی انجام نشد. اتصال را بررسی کنید یا بسته‌ای با همان معماری و نوع از GitHub بگیرید.",
+        "manual": "این بسته به به‌روزرسانی دستی نیاز دارد. بسته‌ای با همان معماری و نوع را از GitHub بگیرید.",
+        "verified": "امضا تأیید شد. پیش از نصب و راه‌اندازی مجدد برنامه کارتان را ذخیره کنید."
       },
       "alerts": {
         "note": "یادداشت",

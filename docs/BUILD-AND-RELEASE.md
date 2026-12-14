@@ -50,7 +50,7 @@ After all targets finish, an independent job downloads and verifies the full art
 
 Run with **create_draft** true to prepare the release assets. The same gates run again. Only the final job receives `contents: write`. It creates a draft prerelease in the current repository and uploads all verified packages and `SHA256SUMS.txt`. It never makes the release public and refuses to replace an existing release version. The tag is `v<package.json version>`. It neither creates an upstream pull request nor publishes to upstream channels.
 
-For production, keep **create_draft** false. Run **Adaptive package acceptance** with the full build ID, `target=all` and, optionally, a reviewed 40-character manager commit for Windows x64. It installs the standard and fixed-runtime variants on disposable hosted Windows machines, checks the bundled runtime in use, launches both macOS distributions and examines the Linux packages. See the [test procedure](../ADAPTIVE-TESTING.md) for further coverage and limits. The ARMv7 test uses emulation for the core. A manually requested CI preview draft contains test artifacts and must be kept separate from a production release.
+For production, keep **create_draft** false. Run **Adaptive package acceptance** with the full build ID, `target=all` and, optionally, a reviewed 40-character manager commit for Windows x64. The Windows x64 job installs the SHA-256 pinned 0.1.2 standard package, upgrades it with NSIS /UPDATE and checks the existing test profile after launch. The workflow also tests the fixed-runtime variants on disposable hosted Windows machines, checks the bundled runtime in use, launches both macOS distributions and examines the Linux packages. See the [test procedure](../ADAPTIVE-TESTING.md) for further coverage and limits. The ARMv7 test uses emulation for the core. A manually requested CI preview draft contains test artifacts and must be kept separate from a production release.
 
 ### Sign and verify a production release
 
@@ -61,7 +61,7 @@ $revision = git rev-parse HEAD
 node scripts/adaptive-publication.mjs stage public-output candidates $revision
 if ($LASTEXITCODE) { throw 'Candidate validation failed' }
 $files = @(node scripts/adaptive-publication.mjs files-to-sign public-output)
-if ($LASTEXITCODE -or $files.Count -ne 8) { throw 'Invalid signer inventory' }
+if ($LASTEXITCODE -or $files.Count -ne 12) { throw 'Invalid signer inventory' }
 $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
 foreach ($file in $files) {
     node node_modules/@tauri-apps/cli/tauri.js signer sign --app-version $version $file
@@ -72,7 +72,7 @@ if ($LASTEXITCODE) { throw 'Signature verification failed' }
 node scripts/adaptive-publication.mjs verify public-output
 ```
 
-`stage` verifies the source commit, manifests, architecture and package bytes. Only the 14 distribution files enter the output directory. Signing covers both Windows NSIS variants, both macOS app archives and Linux x64 DEB/RPM. The independent verifier checks the Ed25519 signatures, BLAKE2b digests and trusted filename and version, then validates all 11 platform entries in `latest.json`. The fixed WebView2 files have separate signatures. Standard Windows updates point to the standard installer. This fork leaves automatic app updates off.
+`stage` verifies the source commit, manifests, architecture and package bytes. Only the 14 distribution files enter the output directory. Sign all 12 update packages, including fixed WebView2 installers and all six Linux packages. The independent verifier checks the Ed25519 signatures, BLAKE2b digests and trusted filenames and versions, then validates all 17 platform entries in `latest.json`. The four Linux ARM signatures are embedded only in the manifest. Finalization removes those temporary sidecars and retains eight standalone signatures. The app selects the installed package type and architecture. Automatic checks are opt-in. Downloads and installation each require confirmation.
 
 Publish the exact 23 files in `public-output` from a draft targeting the accepted commit. GitHub adds ZIP and tar.gz source archives. Compare every uploaded digest with `public-output.SHA256SUMS.txt` before publication. Include the package digests in the release notes. Anyone with the full set of 23 downloads and this source revision can run the final `verify` command without a private key.
 

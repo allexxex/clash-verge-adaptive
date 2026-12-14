@@ -1,10 +1,7 @@
 use super::CmdResult;
 use crate::{
     cmd::StringifyErr as _,
-    core::{
-        SilentUpdater,
-        updater::{DownloadEvent, InstallUpdateOutcome},
-    },
+    core::updater::{AppUpdateInfo, AppUpdater, DownloadEvent, DownloadUpdateOutcome, InstallUpdateOutcome},
     feat,
     utils::dirs,
 };
@@ -60,22 +57,44 @@ pub async fn restart_app() -> CmdResult<()> {
 
 #[tauri::command]
 #[specta::specta]
+pub async fn check_app_update(app_handle: AppHandle) -> CmdResult<Option<AppUpdateInfo>> {
+    AppUpdater::check(&app_handle).await.stringify_err()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn download_app_update(
+    app_handle: AppHandle,
+    version: std::string::String,
+    on_event: Channel<DownloadEvent>,
+) -> CmdResult<DownloadUpdateOutcome> {
+    AppUpdater::global()
+        .download_update(&app_handle, &version, |event| {
+            let _ = on_event.send(event);
+        })
+        .await
+        .stringify_err()
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn install_update(
     app_handle: AppHandle,
     version: std::string::String,
     on_event: Channel<DownloadEvent>,
 ) -> CmdResult<InstallUpdateOutcome> {
-    let _ = (app_handle, version, on_event);
-    Err(anyhow::anyhow!(
-        "In-app updates are disabled for this distribution. Download a release from its GitHub repository."
-    ))
-    .stringify_err()
+    AppUpdater::global()
+        .install_update(&app_handle, &version, |event| {
+            let _ = on_event.send(event);
+        })
+        .await
+        .stringify_err()
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn cancel_update_download() {
-    SilentUpdater::global().cancel_download();
+    AppUpdater::global().cancel_download();
 }
 
 #[tauri::command]

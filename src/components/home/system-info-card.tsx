@@ -16,6 +16,7 @@ import { useVerge } from '@/hooks/use-verge'
 import { getSystemInfo } from '@/services/cmds'
 import { showNotice } from '@/services/notice-service'
 import { useQuery } from '@/services/query-client'
+import { useSetUpdateState } from '@/services/states'
 import { version as appVersion } from '@root/package.json'
 
 import { EnhancedCard } from './enhanced-card'
@@ -36,6 +37,7 @@ export const SystemInfoCard = () => {
   const { t } = useTranslation()
   const { verge, patchVerge } = useVerge()
   const navigate = useNavigate()
+  const setUpdateOpen = useSetUpdateState()
   const { runningMode, isAdminMode, isSidecarMode } = useSystemState()
 
   const { data: osInfo = '' } = useQuery({
@@ -195,13 +197,20 @@ export const SystemInfoCard = () => {
           </Typography>
         </Stack>
         <Divider />
-        <Stack direction="row" sx={{ justifyContent: 'space-between' }}>
+        <Stack
+          direction="row"
+          sx={{ justifyContent: 'space-between', alignItems: 'center' }}
+        >
           <Typography variant="body2" color="text.secondary">
-            {t('home.components.systemInfo.fields.vergeVersion')}
+            {t('home.components.systemInfo.fields.vergeVersion')} v{appVersion}
           </Typography>
-          <Typography variant="body2" sx={{ fontWeight: 'medium' }}>
-            v{appVersion}
-          </Typography>
+          <Chip
+            size="small"
+            variant="outlined"
+            color="primary"
+            label={t('settings.components.verge.advanced.fields.checkUpdates')}
+            onClick={() => setUpdateOpen(true)}
+          />
         </Stack>
       </Stack>
     </EnhancedCard>

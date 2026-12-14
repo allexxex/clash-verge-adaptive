@@ -412,7 +412,7 @@
         "appLogMaxCount": "App Log Max Count",
         "autoCloseConnections": "Tutup Koneksi Otomatis",
         "autoSwitchSelectorGroup": "Alihkan Grup Select Otomatis",
-        "autoCheckUpdate": "Periksa Pembaruan Otomatis",
+        "autoCheckUpdate": "Periksa pembaruan saat aplikasi dibuka dan setiap hari",
         "enableBuiltinEnhanced": "Aktifkan Peningkatan Bawaan",
         "proxyLayoutColumns": "Kolom Tata Letak Proksi",
         "autoLogClean": "Pembersihan Log Otomatis",
@@ -441,11 +441,15 @@
     "update": {
       "title": "New Version v{{version}}",
       "actions": {
-        "goToRelease": "Pergi ke Halaman Rilis",
-        "update": "Perbarui"
+        "goToRelease": "Unduh di GitHub",
+        "update": "Unduh dan verifikasi",
+        "install": "Instal dan mulai ulang"
       },
       "messages": {
-        "available": "Versi baru tersedia"
+        "available": "Versi baru tersedia",
+        "failed": "Pembaruan gagal. Periksa koneksi atau unduh paket dengan jenis dan arsitektur yang sama di GitHub.",
+        "manual": "Pembaruan manual diperlukan. Unduh paket dengan jenis dan arsitektur yang sama di GitHub.",
+        "verified": "Tanda tangan terverifikasi. Simpan pekerjaan sebelum menginstal dan memulai ulang aplikasi."
       },
       "alerts": {
         "note": "Catatan",

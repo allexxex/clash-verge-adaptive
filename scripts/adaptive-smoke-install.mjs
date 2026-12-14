@@ -63,7 +63,7 @@ export function matchesBundleStamp(bytes, expected, kind) {
  * and artifact digests first, supplies an empty temp directory, and cleans that directory.
  * launch must stop the GUI and all of its children before resolving or rejecting.
  */
-export async function smokeInstall({ manifest, directory, temp, launch }) {
+export async function smokeInstall({ manifest, directory, temp, launch, upgradeData }) {
   requireValue(process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted' && process.env.ADAPTIVE_INSTALL_SMOKE === '1', 'Installer smoke is restricted to explicitly enabled disposable GitHub-hosted runners')
   requireValue(path.isAbsolute(directory) && path.isAbsolute(temp) && typeof launch === 'function', 'Absolute candidate/temp directories and a launch callback are required')
   requireValue((await fs.lstat(temp)).isDirectory() && !(await fs.lstat(temp)).isSymbolicLink() && (await fs.readdir(temp)).length === 0, 'Installer smoke temp must be an empty real directory')
@@ -108,10 +108,35 @@ export async function smokeInstall({ manifest, directory, temp, launch }) {
     let uninstaller
     try {
       // NSIS requires the unquoted /D= destination to be the final argument.
-      await run(artifact('installer-exe'), ['/S', '/D=' + install], { verbatim: true })
+      const args = ['/S']
+      let profile
+      const sample = 'proxies: []\nrules:\n  - MATCH,DIRECT\n'
+      if (upgradeData) {
+        requireValue(manifest.target === 'x86_64-pc-windows-msvc' && path.isAbsolute(upgradeData), 'Expected a Windows x64 upgrade')
+        const previous = path.join(scratch, 'previous.exe')
+        execFileSync('curl.exe', [
+          '--fail', '--location', '--silent', '--show-error', '--proto', '=https', '--proto-redir', '=https',
+          '--retry', '3', '--max-time', '90', '--output', previous,
+          'https://github.com/allexxex/clash-verge-adaptive/releases/download/v0.1.2/Clash.Verge.Adaptive_0.1.2_x64-setup.exe',
+        ], { timeout: 180000 })
+        requireValue(hash(await fs.readFile(previous)) === '7b84f532506d9be251098a5f74168dd92937259c3c9783470f4a471a5f02c10c',
+          'Unexpected baseline installer digest')
+        await run(previous, ['/S', '/D=' + install], { verbatim: true })
+        await findOne(install, guiName)
+        await findOne(install, coreName)
+        profile = path.join(upgradeData, 'profiles', 'qa-preserved.yaml')
+        await fs.mkdir(path.dirname(profile), { recursive: true })
+        await fs.writeFile(profile, sample, { flag: 'wx' })
+        args.push('/UPDATE')
+      }
+      await run(artifact('installer-exe'), [...args, '/D=' + install], { verbatim: true })
       uninstaller = await findOne(install, 'uninstall.exe')
       files = await verifyInstalled(install, 'installer-exe')
       await launch(files.get(guiName))
+      if (profile) {
+        requireValue(await fs.readFile(profile, 'utf8') === sample, 'Upgrade changed the existing profile')
+        console.log('Verified Windows x64 upgrade from v0.1.2 and preserved the test profile after launch')
+      }
     } finally {
       if (!uninstaller && await exists(install)) {
         try { uninstaller = await findOne(install, 'uninstall.exe') } catch { /* Preserve installation failure. */ }

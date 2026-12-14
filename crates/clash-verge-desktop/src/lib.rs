@@ -14,6 +14,7 @@ pub fn plugins(builder: Builder<Wry>, controller_socket: String) -> Builder<Wry>
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_http::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_mihomo::Builder::new()
                 .protocol(tauri_plugin_mihomo::models::Protocol::LocalSocket)

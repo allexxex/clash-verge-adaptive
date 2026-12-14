@@ -1,5 +1,5 @@
 {
-  "version": "0.1.2",
+  "version": "0.1.3",
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "bundle": {
     "active": true,
@@ -30,6 +30,15 @@
   "productName": "Clash Verge Adaptive",
   "identifier": "io.github.allexxex.clash-verge-adaptive",
   "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFGQjhGMkYzRkMzOTlFODcKUldTSG5qbjg4L0s0SDlheEVlKzhiYUx1Mmg4UW9SS2liSUhTdk5rUHVrKzRGMEkwc1U3REN2T2EK",
+      "endpoints": [
+        "https://github.com/allexxex/clash-verge-adaptive/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "allowDowngrades": false,
+      "windows": { "installMode": "passive" }
+    },
     "deep-link": {
       "desktop": {
         "schemes": ["clash-verge-adaptive"]

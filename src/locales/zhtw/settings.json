@@ -412,7 +412,7 @@
         "appLogMaxCount": "應用程式日誌最大數量",
         "autoCloseConnections": "自動關閉連線",
         "autoSwitchSelectorGroup": "選擇節點時聯動代理組",
-        "autoCheckUpdate": "自動檢查更新",
+        "autoCheckUpdate": "啟動時及每天自動檢查更新",
         "enableBuiltinEnhanced": "內建增強功能",
         "proxyLayoutColumns": "代理頁面欄數",
         "autoLogClean": "自動清理日誌",
@@ -441,11 +441,15 @@
     "update": {
       "title": "新版本 v{{version}}",
       "actions": {
-        "goToRelease": "前往發佈頁面",
-        "update": "更新"
+        "goToRelease": "從 GitHub 手動下載",
+        "update": "下載並驗證",
+        "install": "安裝並重新啟動"
       },
       "messages": {
-        "available": "有新版本可用"
+        "available": "有新版本可用",
+        "failed": "更新失敗。請檢查網路後重試，或從 GitHub 下載相同架構與套件類型的版本。",
+        "manual": "此套件僅支援手動更新。請從 GitHub 下載相同架構與套件類型的版本。",
+        "verified": "簽章驗證通過。請先儲存工作，再確認安裝並重新啟動應用程式。"
       },
       "alerts": {
         "note": "備註",

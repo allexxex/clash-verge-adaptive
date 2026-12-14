@@ -1,22 +1,21 @@
-import { alpha, Box, Button, LinearProgress } from '@mui/material'
-import type { Update } from '@tauri-apps/plugin-updater'
+import { Alert, alpha, Box, Button, LinearProgress } from '@mui/material'
 import { useLockFn } from 'ahooks'
-import type { Ref } from 'react'
-import { lazy, Suspense, useImperativeHandle, useMemo, useState } from 'react'
+import { lazy, Suspense, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Options as ReactMarkdownOptions } from 'react-markdown'
 
-import { BaseDialog, DialogRef } from '@/components/base'
-import { useUpdate } from '@/hooks/use-update'
+import { BaseDialog } from '@/components/base'
+import { useManualUpdateCheck } from '@/hooks/use-update'
 import type { DownloadEvent } from '@/services/bindings'
 import {
   cancelUpdateDownload,
+  downloadAppUpdate,
   installUpdate,
   restartApp,
 } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
-import { useSetUpdateState, useUpdateState } from '@/services/states'
+import { ADAPTIVE_RELEASES } from '@/services/update'
 import { openExternalUrl } from '@/utils/open-external-url'
 
 type MarkdownNode = {
@@ -114,45 +113,20 @@ const getAlertTypeFromClassName = (
   return match?.[1] as GitHubAlertType | null
 }
 
-const openUrlWithNotice = (url: string) => {
-  void openExternalUrl(url).catch(showNotice.error)
+const openReleases = () => {
+  void openExternalUrl(ADAPTIVE_RELEASES).catch(showNotice.error)
 }
 
 // Renderer map is static; a per-render identity would remount every link and
 // blockquote subtree while download progress re-renders the dialog.
 const MARKDOWN_COMPONENTS: ReactMarkdownOptions['components'] = {
-  a: ({ href, children, ...props }) => {
-    const isFragment = href?.startsWith('#') ?? false
-    const renderedHref = isFragment
-      ? `#${UPDATE_MARKDOWN_ID_PREFIX}${href?.slice(1)}`
-      : href
-        ? '#'
-        : undefined
-
-    return (
-      <a
-        {...props}
-        href={renderedHref}
-        target={undefined}
-        rel={undefined}
-        onClick={(event) => {
-          if (isFragment) return
-          event.preventDefault()
-          if (!href) return
-          openUrlWithNotice(href)
-        }}
-        onAuxClick={(event) => {
-          if (isFragment) return
-          event.preventDefault()
-          if (event.button === 1 && href) {
-            openUrlWithNotice(href)
-          }
-        }}
-      >
-        {children}
-      </a>
-    )
-  },
+  img: () => null,
+  a: ({ href, children }) =>
+    href?.startsWith('#') ? (
+      <a href={`#${UPDATE_MARKDOWN_ID_PREFIX}${href.slice(1)}`}>{children}</a>
+    ) : (
+      <>{children}</>
+    ),
   blockquote: ({ className, children }) => {
     const alertType = getAlertTypeFromClassName(className)
 
@@ -245,40 +219,26 @@ const remarkGitHubAlerts = (labels: Record<GitHubAlertType, string>) => {
   return visit
 }
 
-export interface UpdateViewerRef extends DialogRef {
-  open: (update?: Update | null) => void
-}
+type Phase = 'idle' | 'downloading' | 'ready' | 'installing' | 'failed'
 
-export function UpdateViewer({ ref }: { ref?: Ref<UpdateViewerRef> }) {
+export function UpdateViewer({ onClose }: { onClose: () => void }) {
   const { t, i18n } = useTranslation()
-
-  const [open, setOpen] = useState(false)
-  const updateState = useUpdateState()
-  const setUpdateState = useSetUpdateState()
-
-  const { updateInfo: detectedUpdate, checkUpdate } = useUpdate()
-  const [refreshedUpdate, setRefreshedUpdate] = useState<Update | null>()
-  const updateInfo =
-    refreshedUpdate === undefined ? detectedUpdate : refreshedUpdate
-
-  const [download, setDownload] = useState({
-    downloaded: 0,
-    total: 0,
-  })
+  const {
+    data: updateInfo,
+    isFetching,
+    error,
+    refetch,
+  } = useManualUpdateCheck()
+  const [phase, setPhase] = useState<Phase>('idle')
+  const [cancelling, setCancelling] = useState(false)
+  const [download, setDownload] = useState({ downloaded: 0, total: 0 })
   const { downloaded, total } = download
-
-  // Install cannot be cancelled; only the download can.
-  const [installing, setInstalling] = useState(false)
-
   const progress = total <= 0 ? 0 : Math.min((downloaded / total) * 100, 100)
-
-  useImperativeHandle(ref, () => ({
-    open: (update) => {
-      setRefreshedUpdate(update)
-      setOpen(true)
-    },
-    close: () => setOpen(false),
-  }))
+  const ready = phase === 'ready'
+  const installing = phase === 'installing'
+  const busy = phase === 'downloading' || installing || cancelling
+  const failed = Boolean(error) || phase === 'failed'
+  const manual = Boolean(updateInfo?.manualUrl)
 
   const githubAlertLabels = useMemo(
     () =>
@@ -307,11 +267,13 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateViewerRef> }) {
   }, [activeLanguage, t, updateInfo])
 
   const onUpdate = useLockFn(async () => {
-    if (!updateInfo?.body) return
-    if (updateState) return
-    setUpdateState(true)
-    setDownload({ downloaded: 0, total: 0 })
-
+    if (busy || isFetching) return
+    if (failed) {
+      setPhase('idle')
+      await refetch()
+      return
+    }
+    if (!updateInfo || manual) return
     const onDownloadEvent = (event: DownloadEvent) => {
       if (event.event === 'Started') {
         setDownload({ downloaded: 0, total: event.data.contentLength ?? 0 })
@@ -320,86 +282,98 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateViewerRef> }) {
           ...prev,
           downloaded: prev.downloaded + event.data.chunkLength,
         }))
-      } else if (event.event === 'Finished') {
-        setDownload((prev) => ({
-          ...prev,
-          total: prev.total || prev.downloaded,
-        }))
-      } else if (event.event === 'Installing') {
-        setInstalling(true)
       }
     }
 
     try {
+      setPhase(ready ? 'installing' : 'downloading')
+      setDownload({ downloaded: 0, total: 0 })
+      const action = ready ? installUpdate : downloadAppUpdate
       const result = await mutate(
-        () => installUpdate(updateInfo.version, onDownloadEvent),
+        () => action(updateInfo.version, onDownloadEvent),
         {
-          id: 'install-app-update',
+          id: 'app-update',
           errorNotice: false,
         },
       )
-      if (result.ok && result.value === 'update_changed') {
-        const { data } = await checkUpdate()
-        setRefreshedUpdate(data)
-        if (data) {
-          showNotice.info('settings.modals.update.messages.available')
-        } else {
-          setOpen(false)
-          showNotice.info(
-            'settings.components.verge.advanced.notifications.latestVersion',
-          )
-        }
+      if (result.ok && result.value === 'downloaded') {
+        setPhase('ready')
       } else if (result.ok && result.value === 'installed') {
-        await mutate(() => restartApp(), {
-          id: 'restart-app',
-          errorNotice: false,
-        })
+        await mutate(restartApp, { id: 'restart-app', errorNotice: false })
+        onClose()
+      } else {
+        setPhase('idle')
+        if (result.ok && result.value === 'update_changed') await refetch()
       }
-    } catch (err: any) {
-      showNotice.error(err)
-    } finally {
-      setUpdateState(false)
-      setDownload({ downloaded: 0, total: 0 })
-      setInstalling(false)
+    } catch {
+      setPhase('failed')
     }
   })
 
+  const onCancel = useLockFn(async () => {
+    if (installing || cancelling) return
+    if (phase === 'downloading' || ready) {
+      setCancelling(true)
+      try {
+        await mutate(cancelUpdateDownload, {
+          id: 'cancel-update-download',
+          errorNotice: false,
+        })
+      } catch (error) {
+        setCancelling(false)
+        showNotice.error(error)
+        return
+      }
+    }
+    onClose()
+  })
+
+  if (isFetching || failed || !updateInfo) {
+    return (
+      <BaseDialog
+        open
+        title={t('settings.components.verge.advanced.fields.checkUpdates')}
+        contentSx={{ width: 440, maxWidth: 'calc(100vw - 56px)' }}
+        okBtn={t('shared.actions.retry')}
+        disableOk={!failed || isFetching}
+        cancelBtn={t('shared.actions.close')}
+        onCancel={onCancel}
+        onClose={onCancel}
+        onOk={onUpdate}
+      >
+        {isFetching ? (
+          <LinearProgress />
+        ) : failed ? (
+          <Alert severity="warning">
+            {t('settings.modals.update.messages.failed')}
+          </Alert>
+        ) : (
+          t('settings.components.verge.advanced.notifications.latestVersion')
+        )}
+        <Box sx={{ mt: 1 }}>
+          <Button onClick={openReleases}>
+            {t('settings.modals.update.actions.goToRelease')}
+          </Button>
+        </Box>
+      </BaseDialog>
+    )
+  }
+
   return (
     <BaseDialog
-      open={open}
+      open
       title={
         <Box
           sx={{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: 2,
-            minWidth: 0,
+            flexWrap: 'wrap',
+            gap: 1,
           }}
         >
-          <Box
-            component="span"
-            sx={{
-              minWidth: 0,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {t('settings.modals.update.title', {
-              version: updateInfo?.version ?? '',
-            })}
-          </Box>
-          <Button
-            variant="contained"
-            size="small"
-            sx={{ whiteSpace: 'nowrap' }}
-            onClick={() => {
-              openUrlWithNotice(
-                `https://github.com/allexxex/clash-verge-adaptive/releases/tag/v${updateInfo?.version}`,
-              )
-            }}
-          >
+          {t('settings.modals.update.title', { version: updateInfo.version })}
+          <Button variant="outlined" size="small" onClick={openReleases}>
             {t('settings.modals.update.actions.goToRelease')}
           </Button>
         </Box>
@@ -412,21 +386,31 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateViewerRef> }) {
         flexDirection: 'column',
         pb: 1,
       }}
-      okBtn={t('settings.modals.update.actions.update')}
-      cancelBtn={t('shared.actions.cancel')}
-      disableCancel={installing}
-      onClose={() => setOpen(false)}
-      onCancel={() => {
-        if (updateState) {
-          void mutate(() => cancelUpdateDownload(), {
-            id: 'cancel-update-download',
-            errorNotice: false,
-          }).catch(showNotice.error)
-        }
-        setOpen(false)
-      }}
+      okBtn={
+        ready || installing
+          ? t('settings.modals.update.actions.install')
+          : t('settings.modals.update.actions.update')
+      }
+      loading={busy}
+      disableOk={manual}
+      cancelBtn={
+        manual ? t('shared.actions.close') : t('shared.actions.cancel')
+      }
+      disableCancel={installing || cancelling}
+      onClose={onCancel}
+      onCancel={onCancel}
       onOk={onUpdate}
     >
+      {manual && (
+        <Alert severity="info">
+          {t('settings.modals.update.messages.manual')}
+        </Alert>
+      )}
+      {ready && (
+        <Alert severity="success">
+          {t('settings.modals.update.messages.verified')}
+        </Alert>
+      )}
       <Box
         sx={{
           flex: 1,
@@ -543,18 +527,16 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateViewerRef> }) {
           },
         }}
       >
-        {open && (
-          <Suspense fallback={<LinearProgress />}>
-            <LazyReactMarkdown
-              remarkPlugins={remarkPlugins}
-              components={MARKDOWN_COMPONENTS}
-            >
-              {markdownContent}
-            </LazyReactMarkdown>
-          </Suspense>
-        )}
+        <Suspense fallback={<LinearProgress />}>
+          <LazyReactMarkdown
+            remarkPlugins={remarkPlugins}
+            components={MARKDOWN_COMPONENTS}
+          >
+            {markdownContent}
+          </LazyReactMarkdown>
+        </Suspense>
       </Box>
-      {updateState && (
+      {busy && (
         <LinearProgress
           variant={total > 0 && !installing ? 'determinate' : 'indeterminate'}
           value={progress}

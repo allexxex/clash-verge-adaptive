@@ -1,20 +1,37 @@
-use crate::{config::Config, singleton, utils::dirs};
-use anyhow::{Context as _, Result};
-use clash_verge_logging::{Type, logging};
+#[cfg(target_os = "windows")]
+use crate::config::Config;
+use crate::{config::MixedPort, singleton, utils::dirs};
+use anyhow::{Context as _, Result, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
-use std::{
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
+use serde::Serialize;
+use std::time::Duration;
+use tauri::{
+    AppHandle, Url,
+    utils::{config::BundleType, platform::bundle_type},
 };
-use tauri_plugin_updater::{Update, UpdaterExt as _};
+use tauri_plugin_updater::{RemoteRelease, RemoteReleaseInner, Update, UpdaterExt as _};
 use tokio_util::sync::CancellationToken;
 
-pub struct SilentUpdater {
-    manual_cancel: Mutex<Option<CancellationToken>>,
-    background_cancel: Mutex<Option<CancellationToken>>,
-    download_lock: tokio::sync::Mutex<()>,
+const RELEASES: &str = "https://github.com/allexxex/clash-verge-adaptive/releases";
+const MANIFEST_LIMIT: usize = 256 * 1024;
+const PACKAGE_LIMIT: usize = 512 * 1024 * 1024;
+
+#[derive(Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateInfo {
+    version: String,
+    current_version: String,
+    body: String,
+    manual_url: Option<String>,
+}
+
+#[derive(Serialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadUpdateOutcome {
+    Downloaded,
+    Cancelled,
+    UpdateChanged,
 }
 
 #[derive(Serialize, specta::Type)]
@@ -25,141 +42,6 @@ pub enum InstallUpdateOutcome {
     UpdateChanged,
 }
 
-singleton!(SilentUpdater, SILENT_UPDATER);
-
-impl SilentUpdater {
-    const fn new() -> Self {
-        Self {
-            manual_cancel: Mutex::new(None),
-            background_cancel: Mutex::new(None),
-            download_lock: tokio::sync::Mutex::const_new(()),
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct UpdateCacheMeta {
-    version: String,
-}
-
-impl SilentUpdater {
-    fn cache_dir() -> Result<PathBuf> {
-        Ok(dirs::app_home_dir()?.join("update_cache"))
-    }
-
-    /// Writes the payload through a temp file so a crash leaves no partial `pending_update.bin`;
-    /// installer-sized IO stays off the async runtime.
-    async fn write_cache(bytes: Vec<u8>, version: &str) -> Result<()> {
-        let cache_dir = Self::cache_dir()?;
-        let version = version.to_owned();
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            std::fs::create_dir_all(&cache_dir)
-                .with_context(|| format!("failed to create update cache directory {}", cache_dir.display()))?;
-
-            let bin_path = cache_dir.join("pending_update.bin");
-            let tmp_path = cache_dir.join("pending_update.bin.tmp");
-            std::fs::write(&tmp_path, &bytes)
-                .with_context(|| format!("failed to write update cache {}", tmp_path.display()))?;
-            std::fs::rename(&tmp_path, &bin_path)
-                .with_context(|| format!("failed to rename update cache {}", bin_path.display()))?;
-
-            let meta = UpdateCacheMeta { version };
-            let meta_path = cache_dir.join("pending_update.json");
-            std::fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)
-                .with_context(|| format!("failed to write update metadata {}", meta_path.display()))?;
-
-            logging!(
-                info,
-                Type::System,
-                "Update cache written: version={}, size={} bytes",
-                meta.version,
-                bytes.len()
-            );
-            Ok(())
-        })
-        .await?
-    }
-
-    async fn read_cache_bytes() -> Result<Vec<u8>> {
-        let bin_path = Self::cache_dir()?.join("pending_update.bin");
-        tokio::task::spawn_blocking(move || {
-            std::fs::read(&bin_path).with_context(|| format!("failed to read update cache {}", bin_path.display()))
-        })
-        .await?
-    }
-
-    fn read_cache_meta() -> Result<UpdateCacheMeta> {
-        let meta_path = Self::cache_dir()?.join("pending_update.json");
-        let content = std::fs::read_to_string(meta_path)?;
-        Ok(serde_json::from_str(&content)?)
-    }
-
-    async fn delete_cache() {
-        if let Ok(cache_dir) = Self::cache_dir()
-            && cache_dir.exists()
-        {
-            let display = cache_dir.display().to_string();
-            match tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&cache_dir)).await {
-                Ok(Ok(())) => logging!(info, Type::System, "Update cache deleted"),
-                Ok(Err(e)) => logging!(warn, Type::System, "Failed to delete update cache {display}: {e}"),
-                Err(e) => logging!(warn, Type::System, "Failed to delete update cache {display}: {e}"),
-            }
-        }
-    }
-
-    /// Returns the cached installer for `update`, deleting a cache that does not match it.
-    async fn verified_cache(update: &Update) -> Option<Vec<u8>> {
-        let meta = match Self::read_cache_meta() {
-            Ok(meta) => meta,
-            // A bin without its meta comes from an interrupted write.
-            Err(_) => {
-                Self::delete_cache().await;
-                return None;
-            }
-        };
-        let bytes = if meta.version == update.version {
-            Self::read_cache_bytes().await.and_then(|bytes| {
-                update.verify(&bytes)?;
-                Ok(bytes)
-            })
-        } else {
-            Err(anyhow::anyhow!("server offers v{}", update.version))
-        };
-        match bytes {
-            Ok(bytes) => Some(bytes),
-            Err(e) => {
-                logging!(
-                    info,
-                    Type::System,
-                    "Update cache v{} is unusable: {e:#}, cleaning up",
-                    meta.version
-                );
-                Self::delete_cache().await;
-                None
-            }
-        }
-    }
-}
-
-pub fn is_build_to_stable(current: &str, remote: &str) -> bool {
-    let Some((base, build)) = current.trim_start_matches('v').split_once('+') else {
-        return false;
-    };
-    !build.is_empty() && !base.contains('-') && base == remote.trim_start_matches('v')
-}
-
-/// Maps UI language to one of the three NSIS translations, defaulting to English.
-#[cfg(target_os = "windows")]
-fn nsis_language_id(app_language: &str) -> &'static str {
-    match app_language {
-        "zh" | "zhtw" => "2052", // SimpChinese
-        "ru" => "1049",          // Russian
-        _ => "1033",             // English
-    }
-}
-
-/// Same wire shape as the updater plugin's JS `DownloadEvent`, plus `Installing` when the
-/// install starts.
 #[derive(Clone, Serialize, specta::Type)]
 #[serde(tag = "event", content = "data")]
 pub enum DownloadEvent {
@@ -175,294 +57,352 @@ pub enum DownloadEvent {
     Installing,
 }
 
-const MIRRORS: [&str; 2] = ["https://update.hwdns.net/", "https://gh-proxy.org/"];
-/// A source delivering less than this per window is dropped for the next one.
-const MIN_PROGRESS: u64 = 1024 * 1024;
-const PROGRESS_WINDOW: Duration = Duration::from_secs(30);
+struct VerifiedPackage {
+    version: String,
+    signature: String,
+    bytes: Vec<u8>,
+}
+
+// Only a download explicitly requested in this process can be installed.
+#[derive(Default)]
+struct Session {
+    cancel: Option<CancellationToken>,
+    pending: Option<VerifiedPackage>,
+}
+
+#[derive(Default)]
+pub struct AppUpdater {
+    operation: tokio::sync::Mutex<()>,
+    session: Mutex<Session>,
+}
+
+singleton!(AppUpdater, APP_UPDATER, AppUpdater::default());
+
 #[cfg(target_os = "windows")]
-const INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
-#[cfg(not(target_os = "windows"))]
-const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// The manifest's URL, then the other mirror, then GitHub itself.
-fn download_sources(url: &tauri::Url) -> Vec<tauri::Url> {
-    let origin = MIRRORS
-        .iter()
-        .find_map(|mirror| url.as_str().strip_prefix(mirror))
-        .unwrap_or(url.as_str());
-    let mut sources = vec![url.clone()];
-    if origin.starts_with("https://github.com/") {
-        let candidates = MIRRORS.iter().map(|mirror| format!("{mirror}{origin}"));
-        for candidate in candidates.chain([origin.to_owned()]) {
-            if let Ok(candidate) = tauri::Url::parse(&candidate)
-                && !sources.contains(&candidate)
-            {
-                sources.push(candidate);
-            }
-        }
+fn nsis_language_id(app_language: &str) -> &'static str {
+    match app_language {
+        "zh" | "zhtw" => "2052",
+        "ru" => "1049",
+        _ => "1033",
     }
-    sources
 }
 
-/// Tries every source with a throughput floor, then again stopping only on a stall, so a link
-/// that is slow everywhere still finishes.
-async fn download(update: &Update, on_event: impl Fn(DownloadEvent) + Sync) -> Result<Vec<u8>> {
-    let sources = download_sources(&update.download_url);
-    let mut last_error = None;
-    for floor in [MIN_PROGRESS, 1] {
-        for url in &sources {
-            logging!(info, Type::System, "Downloading update v{} from {url}", update.version);
-            match download_from(update, url, floor, &on_event).await {
-                Ok(bytes) => {
-                    on_event(DownloadEvent::Finished);
-                    return Ok(bytes);
-                }
-                Err(e) => {
-                    logging!(warn, Type::System, "Update download from {url} failed: {e:#}");
-                    last_error = Some(e);
-                }
-            }
-        }
-    }
-    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("no update download source")))
+fn package(bundle: BundleType, arch: &str, fixed: bool, version: &str) -> Option<(String, String)> {
+    let base = format!("Clash.Verge.Adaptive_{version}_");
+    let (target, windows, mac, deb, rpm) = match arch {
+        "x86_64" => ("x86_64", "x64", "x64", "amd64", "x86_64"),
+        "aarch64" => ("aarch64", "arm64", "aarch64", "arm64", "aarch64"),
+        "arm" if matches!(bundle, BundleType::Deb | BundleType::Rpm) => ("armv7", "", "", "armhf", "armhfp"),
+        _ => return None,
+    };
+    Some(match bundle {
+        BundleType::Nsis if fixed => (
+            format!("windows-{target}-fixed-nsis"),
+            format!("{base}{windows}_fixed_webview2-setup.exe"),
+        ),
+        BundleType::Nsis => (format!("windows-{target}-nsis"), format!("{base}{windows}-setup.exe")),
+        BundleType::App => (format!("darwin-{target}-app"), format!("{base}{mac}.app.tar.gz")),
+        BundleType::Deb => (format!("linux-{target}-deb"), format!("{base}{deb}.deb")),
+        BundleType::Rpm => (
+            format!("linux-{target}-rpm"),
+            format!("Clash.Verge.Adaptive-{version}-1.{rpm}.rpm"),
+        ),
+        _ => return None,
+    })
 }
 
-async fn download_from(
-    update: &Update,
-    url: &tauri::Url,
-    floor: u64,
-    on_event: &(impl Fn(DownloadEvent) + Sync),
-) -> Result<Vec<u8>> {
-    let mut source = update.clone();
-    source.download_url = url.clone();
-    let received = AtomicU64::new(0);
-    let mut started = false;
-    let fetch = source.download(
-        |chunk_length, content_length| {
-            if !std::mem::replace(&mut started, true) {
-                on_event(DownloadEvent::Started { content_length });
-            }
-            received.fetch_add(chunk_length as u64, Ordering::Relaxed);
-            on_event(DownloadEvent::Progress { chunk_length });
-        },
-        || {},
+fn installed_package(version: &str) -> Option<(String, String)> {
+    if dirs::portable_data_dir().is_some() {
+        return None;
+    }
+    let bundle = bundle_type()?;
+    #[cfg(target_os = "windows")]
+    let fixed = std::env::current_exe().ok()?.parent()?.join("WebView2").is_dir();
+    #[cfg(not(target_os = "windows"))]
+    let fixed = false;
+    package(bundle, std::env::consts::ARCH, fixed, version)
+}
+
+fn check_asset(url: &Url, signature: &str, version: &str, name: &str) -> Result<()> {
+    ensure!(
+        url.as_str() == format!("{RELEASES}/download/v{version}/{name}"),
+        "Unexpected GitHub release asset"
     );
-    tokio::pin!(fetch);
-    let mut seen = 0;
-    loop {
-        tokio::select! {
-            result = &mut fetch => return Ok(result?),
-            () = tokio::time::sleep(PROGRESS_WINDOW) => {
-                let total = received.load(Ordering::Relaxed);
-                anyhow::ensure!(total - seen >= floor, "only {} bytes in {PROGRESS_WINDOW:?}", total - seen);
-                seen = total;
-            }
+    // The plugin authenticates this comment with the package. Bind its filename too:
+    // the standard and fixed-runtime installers share a version and signing key.
+    let decoded = STANDARD.decode(signature)?;
+    let comment = std::str::from_utf8(&decoded)?
+        .lines()
+        .nth(2)
+        .context("Missing update signature comment")?;
+    let timestamp = comment
+        .strip_prefix("trusted comment: timestamp:")
+        .and_then(|value| value.strip_suffix(&format!("\tfile:{name}\tversion:{version}")))
+        .context("Update signature does not match the requested package")?;
+    ensure!(
+        !timestamp.is_empty() && timestamp.bytes().all(|byte| byte.is_ascii_digit()),
+        "Invalid update signature timestamp"
+    );
+    Ok(())
+}
+
+fn allow_redirect(url: &Url) -> bool {
+    if url.scheme() != "https" || url.port().is_some() || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    match url.host_str() {
+        Some("github.com") => url
+            .path()
+            .starts_with("/allexxex/clash-verge-adaptive/releases/download/"),
+        Some("release-assets.githubusercontent.com") => {
+            url.path().starts_with("/github-production-release-asset/1494778464/")
         }
+        _ => false,
     }
 }
 
-impl SilentUpdater {
-    /// Checks the server; Windows receives `/LANG` to suppress the NSIS language dialog,
-    /// see `packages/windows/installer.nsi`.
-    async fn check(app_handle: &tauri::AppHandle) -> Result<Option<Update>> {
-        let updater_builder = app_handle.updater_builder();
-        #[cfg(target_os = "windows")]
-        let updater_builder = {
-            let verge_lang = Config::verge().await.latest_arc().language.clone();
-            let lang_id = nsis_language_id(&clash_verge_i18n::current_language(verge_lang.as_deref()));
-            updater_builder.installer_arg(format!("/LANG={lang_id}"))
-        };
-        Ok(updater_builder.build()?.check().await?)
+async fn request(url: &Url, timeout: Duration, proxy: Option<u16>) -> reqwest::Result<reqwest::Response> {
+    let mut client = reqwest::Client::builder()
+        .https_only(true)
+        .user_agent("Clash-Verge-Adaptive")
+        .connect_timeout(Duration::from_secs(7))
+        .read_timeout(Duration::from_secs(30))
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() <= 3 && allow_redirect(attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.error("Unexpected GitHub release redirect")
+            }
+        }));
+    if let Some(port) = proxy {
+        client = client.proxy(reqwest::Proxy::https(format!("http://127.0.0.1:{port}"))?);
+    }
+    client
+        .build()?
+        .get(url.clone())
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
+        .send()
+        .await?
+        .error_for_status()
+}
+
+async fn fetch(url: &Url, limit: usize, on_event: impl Fn(DownloadEvent)) -> Result<Vec<u8>> {
+    let timeout = if limit == MANIFEST_LIMIT {
+        Duration::from_secs(14)
+    } else {
+        Duration::from_secs(15 * 60)
+    };
+    let response = match request(url, timeout, None).await {
+        Err(e) if e.is_connect() || e.is_timeout() => request(url, timeout, Some(MixedPort::effective().await)).await,
+        result => result,
+    };
+    let mut response = response.map_err(reqwest::Error::without_url)?;
+    let content_length = response.content_length();
+    ensure!(content_length.unwrap_or(0) <= limit as u64, "Update response too large");
+    on_event(DownloadEvent::Started { content_length });
+    let mut bytes = Vec::with_capacity(content_length.unwrap_or(0) as usize);
+    while let Some(chunk) = response.chunk().await.map_err(reqwest::Error::without_url)? {
+        ensure!(bytes.len() + chunk.len() <= limit, "Update response too large");
+        bytes.extend_from_slice(&chunk);
+        on_event(DownloadEvent::Progress {
+            chunk_length: chunk.len(),
+        });
+    }
+    Ok(bytes)
+}
+
+async fn latest(app: &AppHandle) -> Result<Option<(AppUpdateInfo, Option<Update>)>> {
+    let endpoint = Url::parse(&format!("{RELEASES}/latest/download/latest.json"))?;
+    let raw: serde_json::Value = serde_json::from_slice(&fetch(&endpoint, MANIFEST_LIMIT, |_| {}).await?)?;
+    let release: RemoteRelease = serde_json::from_value(raw.clone())?;
+    let current = &app.package_info().version;
+    if release.version <= *current {
+        return Ok(None);
+    }
+    let version = release.version.to_string();
+    ensure!(
+        release.version.pre.is_empty() && release.version.build.is_empty() && raw["version"] == version,
+        "Expected a stable release"
+    );
+    let RemoteReleaseInner::Static { platforms } = release.data else {
+        anyhow::bail!("Expected a platform-specific update manifest");
+    };
+
+    let mut info = AppUpdateInfo {
+        current_version: current.to_string(),
+        body: release.notes.unwrap_or_default(),
+        manual_url: Some(format!("{RELEASES}/tag/v{version}")),
+        version,
+    };
+    let Some((target, filename)) = installed_package(&info.version) else {
+        return Ok(Some((info, None)));
+    };
+    let Some(asset) = platforms.get(&target) else {
+        return Ok(Some((info, None)));
+    };
+    check_asset(&asset.url, &asset.signature, &info.version, &filename)?;
+    let builder = app
+        .updater_builder()
+        .target(target)
+        .pubkey(include_str!("../../../docs/adaptive-release.pub").trim());
+    #[cfg(target_os = "windows")]
+    let builder = {
+        let verge_lang = Config::verge().await.latest_arc().language.clone();
+        let lang_id = nsis_language_id(&clash_verge_i18n::current_language(verge_lang.as_deref()));
+        builder.installer_arg(format!("/LANG={lang_id}"))
+    };
+    // restore_update uses the current bundle and requires a cryptographically signed version.
+    let update = builder
+        .build()?
+        .restore_update(raw)?
+        .context("The release is no longer an update")?;
+    info.manual_url = None;
+    Ok(Some((info, Some(update))))
+}
+
+async fn requested_update(app: &AppHandle, version: &str) -> Result<Option<Update>> {
+    Ok(latest(app)
+        .await?
+        .and_then(|(_, update)| update)
+        .filter(|update| update.version == version))
+}
+
+async fn prepare(
+    app: &AppHandle,
+    version: &str,
+    on_event: impl Fn(DownloadEvent) + Sync,
+) -> Result<Option<VerifiedPackage>> {
+    let Some(update) = requested_update(app, version).await? else {
+        return Ok(None);
+    };
+    let bytes = fetch(&update.download_url, PACKAGE_LIMIT, &on_event).await?;
+    tokio::task::spawn_blocking(move || {
+        update.verify(&bytes)?;
+        Ok(Some(VerifiedPackage {
+            version: update.version,
+            signature: update.signature,
+            bytes,
+        }))
+    })
+    .await?
+}
+
+impl AppUpdater {
+    pub async fn check(app: &AppHandle) -> Result<Option<AppUpdateInfo>> {
+        Ok(latest(app).await?.map(|(info, _)| info))
     }
 
-    /// Installs verified bytes, dropping the cache first so a failure leaves nothing to
-    /// re-trigger. A timeout abandons the await, not the detached install task; a successful
-    /// Windows install exits the process inside the plugin (#2558).
-    async fn install(update: Update, bytes: Vec<u8>) -> Result<()> {
-        Self::delete_cache().await;
-        let install = tokio::task::spawn_blocking(move || update.install(&bytes));
-        match tokio::time::timeout(INSTALL_TIMEOUT, install).await {
-            Ok(result) => Ok(result??),
-            Err(_) => Err(anyhow::anyhow!(
-                "install timed out after {INSTALL_TIMEOUT:?}; it may still finish in the background"
-            )),
-        }
-    }
-
-    /// Installs `version` for the update dialog, reusing the cache when it holds that version;
-    /// A changed offer must be confirmed again before downloading or installing it.
-    pub async fn install_update(
+    pub async fn download_update(
         &self,
-        app_handle: &tauri::AppHandle,
+        app: &AppHandle,
         version: &str,
         on_event: impl Fn(DownloadEvent) + Sync,
-    ) -> Result<InstallUpdateOutcome> {
+    ) -> Result<DownloadUpdateOutcome> {
+        let _operation = self.operation.try_lock().context("An update is already in progress")?;
         let cancel = CancellationToken::new();
-        {
-            let mut slot = self.manual_cancel.lock();
-            anyhow::ensure!(slot.is_none(), "an update install is already in progress");
-            *slot = Some(cancel.clone());
-        }
+        *self.session.lock() = Session {
+            cancel: Some(cancel.clone()),
+            pending: None,
+        };
         let prepared = tokio::select! {
-            prepared = self.prepare_install(app_handle, version, &on_event) => Some(prepared),
-            () = cancel.cancelled() => None,
+            result = prepare(app, version, &on_event) => result,
+            () = cancel.cancelled() => Ok(None),
         };
-        // `cancel_download` cancels under the lock, so once the token is taken back its state is
-        // final; a cancel during the last synchronous poll of `prepare_install` still wins.
-        self.manual_cancel.lock().take();
-        let Some(prepared) = prepared.filter(|_| !cancel.is_cancelled()).transpose()? else {
-            logging!(info, Type::System, "Update v{version} cancelled");
-            return Ok(InstallUpdateOutcome::Cancelled);
-        };
-        let Some((update, bytes)) = prepared else {
-            return Ok(InstallUpdateOutcome::UpdateChanged);
-        };
-
-        logging!(info, Type::System, "Installing update v{version}...");
-        on_event(DownloadEvent::Installing);
-        Self::install(update, bytes).await?;
-        Ok(InstallUpdateOutcome::Installed)
-    }
-
-    async fn prepare_install(
-        &self,
-        app_handle: &tauri::AppHandle,
-        version: &str,
-        on_event: &(impl Fn(DownloadEvent) + Sync),
-    ) -> Result<Option<(Update, Vec<u8>)>> {
-        let Some(update) = Self::check(app_handle)
-            .await?
-            .filter(|update| update.version == version)
-        else {
-            return Ok(None);
-        };
-        let _download_guard = self.download_lock.lock().await;
-        let bytes = match Self::verified_cache(&update).await {
-            Some(bytes) => bytes,
-            None => download(&update, on_event).await?,
-        };
-        Ok(Some((update, bytes)))
+        {
+            let mut session = self.session.lock();
+            session.cancel = None;
+            if cancel.is_cancelled() {
+                return Ok(DownloadUpdateOutcome::Cancelled);
+            }
+            let Some(package) = prepared? else {
+                return Ok(DownloadUpdateOutcome::UpdateChanged);
+            };
+            session.pending = Some(package);
+        }
+        on_event(DownloadEvent::Finished);
+        Ok(DownloadUpdateOutcome::Downloaded)
     }
 
     pub fn cancel_download(&self) {
-        let mut slot = self.manual_cancel.lock();
-        if let Some(cancel) = slot.take() {
+        let mut session = self.session.lock();
+        if let Some(cancel) = session.cancel.take() {
             cancel.cancel();
         }
+        session.pending = None;
     }
 
-    /// Drops the downloaded update and aborts a background download in flight.
-    pub async fn discard_pending(&self) {
-        let cancel = self.background_cancel.lock().take();
-        if let Some(cancel) = cancel {
-            cancel.cancel();
-        }
-        Self::delete_cache().await;
-    }
-}
-
-impl SilentUpdater {
-    async fn check_and_download(&self, app_handle: &tauri::AppHandle) -> Result<()> {
-        // Registered before reading the switch, so `discard_pending` either cancels it or ran first.
-        let cancel = CancellationToken::new();
-        *self.background_cancel.lock() = Some(cancel.clone());
-        let auto_check = Config::verge().await.latest_arc().auto_check_update.unwrap_or(true);
-        if !auto_check {
-            logging!(debug, Type::System, "Silent update skipped: auto_check_update is false");
-            return Ok(());
-        }
-
-        logging!(info, Type::System, "Silent updater: checking for updates...");
-
-        let updater = app_handle.updater()?;
-        let update = match updater.check().await {
-            Ok(Some(update)) => update,
-            Ok(None) => {
-                logging!(info, Type::System, "Silent updater: no update available");
-                return Ok(());
-            }
-            Err(e) => {
-                logging!(warn, Type::System, "Silent updater: check failed: {e}");
-                return Err(e.into());
-            }
+    pub async fn install_update(
+        &self,
+        app: &AppHandle,
+        version: &str,
+        on_event: impl Fn(DownloadEvent) + Sync,
+    ) -> Result<InstallUpdateOutcome> {
+        let _operation = self.operation.try_lock().context("An update is already in progress")?;
+        let Some(package) = self.session.lock().pending.take() else {
+            return Ok(InstallUpdateOutcome::Cancelled);
         };
-
-        let version = update.version.as_str();
-        logging!(info, Type::System, "Silent updater: update available: v{version}");
-
-        let download_guard = self.download_lock.lock().await;
-        // A discard that arrived while waiting for the lock must not start a doomed download.
-        if cancel.is_cancelled() {
-            return Ok(());
-        }
-
-        if Self::verified_cache(&update).await.is_some() {
-            logging!(info, Type::System, "Silent updater: v{version} already cached");
-        } else {
-            logging!(info, Type::System, "Silent updater: downloading v{version}...");
-            let downloaded = tokio::select! {
-                bytes = download(&update, |_| {}) => Some(bytes),
-                () = cancel.cancelled() => None,
-            };
-            let Some(bytes) = downloaded else {
-                logging!(info, Type::System, "Silent updater: download cancelled");
-                return Ok(());
-            };
-            let bytes = bytes?;
-            logging!(info, Type::System, "Silent updater: download complete");
-            Self::write_cache(bytes, version).await?;
-        }
-        drop(download_guard);
-
-        // Serialized with `discard_pending` in the verge patch, which holds the same lock;
-        // the deletion itself is idempotent, so it runs after the lock.
-        let discard = {
-            let _config_write = Config::lock_config_write().await;
-            cancel.is_cancelled() || !Config::verge().await.latest_arc().auto_check_update.unwrap_or(true)
+        let Some(update) = requested_update(app, version)
+            .await?
+            .filter(|candidate| candidate.version == package.version && candidate.signature == package.signature)
+        else {
+            return Ok(InstallUpdateOutcome::UpdateChanged);
         };
-        if discard {
-            logging!(
-                info,
-                Type::System,
-                "Silent updater: auto check was disabled, discarding v{version}"
-            );
-            Self::delete_cache().await;
-            return Ok(());
-        }
-
-        logging!(
-            info,
-            Type::System,
-            "Silent updater: v{version} ready to install from the update dialog"
-        );
-        Ok(())
-    }
-
-    pub async fn start_background_check(&self, app_handle: tauri::AppHandle) {
-        // Permanent watcher: daily update cycles for the lifetime of the app.
-        logging!(info, Type::System, "Silent updater: background task started");
-
-        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-
-        loop {
-            if let Err(e) = self.check_and_download(&app_handle).await {
-                logging!(warn, Type::System, "Silent updater: cycle error: {e}");
-            }
-
-            tokio::time::sleep(std::time::Duration::from_secs(24 * 60 * 60)).await;
-        }
+        on_event(DownloadEvent::Installing);
+        // install verifies the in-memory package again against the freshly fetched signature.
+        tokio::task::spawn_blocking(move || update.install(package.bytes)).await??;
+        Ok(InstallUpdateOutcome::Installed)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_build_to_stable;
+    use super::*;
 
     #[test]
-    fn is_build_to_stable_matches_build_metadata_to_the_same_base() {
-        assert!(is_build_to_stable("2.4.3+5", "2.4.3"));
-        assert!(!is_build_to_stable("2.4.3+5", "2.4.4"));
-        assert!(!is_build_to_stable("2.4.3", "2.4.3"));
-        assert!(!is_build_to_stable("2.4.3-beta+5", "2.4.3"));
+    fn keeps_installer_flavors_and_architectures_separate() -> Result<()> {
+        let (target, filename) =
+            package(BundleType::Nsis, "aarch64", true, "0.1.3").context("expected update package")?;
+        assert_eq!(target, "windows-aarch64-fixed-nsis");
+        assert_eq!(filename, "Clash.Verge.Adaptive_0.1.3_arm64_fixed_webview2-setup.exe");
+        assert_eq!(
+            package(BundleType::Nsis, "aarch64", false, "0.1.3")
+                .context("expected update package")?
+                .0,
+            "windows-aarch64-nsis"
+        );
+        assert_eq!(
+            package(BundleType::Rpm, "arm", false, "0.1.3")
+                .context("expected update package")?
+                .0,
+            "linux-armv7-rpm"
+        );
+        assert!(package(BundleType::AppImage, "x86_64", false, "0.1.3").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn binds_the_update_to_the_repository_version_and_signed_filename() -> Result<()> {
+        let name = "Clash.Verge.Adaptive_0.1.3_x64-setup.exe";
+        let asset = format!("{RELEASES}/download/v0.1.3/{name}");
+        let signature = STANDARD.encode(format!(
+            "comment\nsignature\ntrusted comment: timestamp:1\tfile:{name}\tversion:0.1.3\nglobal\n"
+        ));
+        let url = Url::parse(&asset)?;
+        assert!(check_asset(&url, &signature, "0.1.3", name).is_ok());
+        assert!(check_asset(&url, &signature, "0.1.4", name).is_err());
+        let swapped = "Clash.Verge.Adaptive_0.1.3_arm64-setup.exe";
+        let url = Url::parse(&asset.replace(name, swapped))?;
+        assert!(check_asset(&url, &signature, "0.1.3", swapped).is_err());
+        for bad in [
+            asset.replace("https:", "http:"),
+            asset.replace("/allexxex/", "/other/"),
+            asset.replace("github.com", "github.com.invalid"),
+        ] {
+            let url = Url::parse(&bad)?;
+            assert!(check_asset(&url, &signature, "0.1.3", name).is_err());
+            assert!(!allow_redirect(&url));
+        }
+        Ok(())
     }
 }

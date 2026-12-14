@@ -16,6 +16,8 @@ macro_rules! desktop_commands {
             cmd::get_network_interfaces,
             cmd::get_system_hostname,
             cmd::restart_app,
+            cmd::check_app_update,
+            cmd::download_app_update,
             cmd::install_update,
             cmd::cancel_update_download,
             cmd::restart_core,

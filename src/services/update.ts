@@ -1,9 +1,14 @@
-import type { CheckOptions, Update } from '@tauri-apps/plugin-updater'
+import type { AppUpdateInfo } from './bindings'
+import { checkAppUpdate } from './cmds'
 
-export const checkForUpdate = async (
-  _options?: CheckOptions,
-): Promise<Update | null> => {
-  throw new Error(
-    'In-app updates are disabled. Download releases from allexxex/clash-verge-adaptive on GitHub.',
-  )
+export const ADAPTIVE_RELEASES =
+  'https://github.com/allexxex/clash-verge-adaptive/releases/latest'
+
+let pending: Promise<AppUpdateInfo | null> | undefined
+
+export const checkForUpdate = () => {
+  pending ??= checkAppUpdate().finally(() => {
+    pending = undefined
+  })
+  return pending
 }

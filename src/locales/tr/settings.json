@@ -412,7 +412,7 @@
         "appLogMaxCount": "Uygulama Günlüğü En Fazla Dosya Sayısı",
         "autoCloseConnections": "Bağlantıları Otomatik Kapat",
         "autoSwitchSelectorGroup": "Select Grubunu Otomatik Değiştir",
-        "autoCheckUpdate": "Otomatik Güncelleme Kontrolü",
+        "autoCheckUpdate": "Başlangıçta ve her gün güncellemeleri denetle",
         "enableBuiltinEnhanced": "Yerleşik Geliştirilmiş Modu Etkinleştir",
         "proxyLayoutColumns": "Vekil Düzeni Sütunları",
         "autoLogClean": "Otomatik Günlük Temizleme",
@@ -441,11 +441,15 @@
     "update": {
       "title": "Yeni Sürüm v{{version}}",
       "actions": {
-        "goToRelease": "Sürüm Sayfasına Git",
-        "update": "Güncelle"
+        "goToRelease": "GitHub’dan indir",
+        "update": "İndir ve doğrula",
+        "install": "Yükle ve yeniden başlat"
       },
       "messages": {
-        "available": "Yeni bir sürüm mevcut"
+        "available": "Yeni bir sürüm mevcut",
+        "failed": "Güncelleme başarısız. Bağlantınızı denetleyin veya GitHub’dan aynı mimari ve türde bir paket indirin.",
+        "manual": "Elle güncelleme gerekir. GitHub’dan aynı mimari ve türde bir paket indirin.",
+        "verified": "İmza doğrulandı. Yüklemeden ve uygulamayı yeniden başlatmadan önce çalışmanızı kaydedin."
       },
       "alerts": {
         "note": "Not",

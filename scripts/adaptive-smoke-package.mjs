@@ -222,12 +222,16 @@ try {
   const temp = path.join(scratch, 'installation')
   await fs.mkdir(temp)
   await checkUpstream()
-  const installed = await smokeInstall({ manifest, directory, temp, launch: async executable => {
-    await checkUpstream()
-    await launch(executable)
-    if (useTun) runCore(path.join(path.dirname(executable), coreName), { CVA_WINDOWS_TUN: '1' })
-    await checkUpstream()
-  } })
+  const installed = await smokeInstall({
+    manifest, directory, temp,
+    upgradeData: windows && info.arch === 'amd64' ? installedData : undefined,
+    launch: async executable => {
+      await checkUpstream()
+      await launch(executable)
+      if (useTun) runCore(path.join(path.dirname(executable), coreName), { CVA_WINDOWS_TUN: '1' })
+      await checkUpstream()
+    },
+  })
   await checkUpstream()
   if (windows) {
     const fixed = path.join(scratch, 'fixed-install')

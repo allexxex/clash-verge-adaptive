@@ -1,58 +1,34 @@
-import { fetchCacheData, setCacheData, useQuery } from '@/services/query-client'
+import { fetchCacheData, useQuery } from '@/services/query-client'
 import { checkForUpdate } from '@/services/update'
 
-const LAST_CHECK_KEY = 'last_check_update'
+import { useVerge } from './use-verge'
 
-export const readLastCheckTime = (): number | null => {
-  const stored = localStorage.getItem(LAST_CHECK_KEY)
-  if (!stored) return null
-  const ts = parseInt(stored, 10)
-  return isNaN(ts) ? null : ts
-}
+const UPDATE_KEY = ['checkUpdate']
 
-export const updateLastCheckTime = (timestamp?: number): number => {
-  const now = timestamp ?? Date.now()
-  localStorage.setItem(LAST_CHECK_KEY, now.toString())
-  setCacheData([LAST_CHECK_KEY], now)
-  return now
-}
-
-export const useUpdate = (_enabled: boolean = true) => {
-  const shouldCheck = false
-
-  const fetchUpdate = async () => {
-    const result = await checkForUpdate()
-    updateLastCheckTime()
-    return result
-  }
-
-  const { data: updateInfo, isFetching: isValidating } = useQuery({
-    queryKey: ['checkUpdate'],
-    queryFn: fetchUpdate,
-    enabled: shouldCheck,
-    retry: 2,
-    staleTime: 60 * 60 * 1000,
+export const useAutomaticUpdateCheck = () => {
+  const { verge } = useVerge()
+  const { data } = useQuery({
+    queryKey: UPDATE_KEY,
+    // SWR stops polling a failed query. Only the background check is silent.
+    queryFn: () => checkForUpdate().catch(() => null),
+    enabled: verge?.auto_check_update === true,
+    retry: false,
     refetchInterval: 24 * 60 * 60 * 1000,
-    refetchIntervalInBackground: false,
-    refetchOnWindowFocus: false,
-  })
-
-  const checkUpdate = async () => {
-    const data = await fetchCacheData(['checkUpdate'], fetchUpdate)
-    return { data }
-  }
-
-  const { data: lastCheckUpdate } = useQuery({
-    queryKey: [LAST_CHECK_KEY],
-    queryFn: readLastCheckTime,
+    refetchIntervalInBackground: true,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   })
-
-  return {
-    updateInfo,
-    checkUpdate,
-    loading: isValidating,
-    lastCheckUpdate: lastCheckUpdate ?? null,
-  }
+  return data
 }
+
+// A background refresh must never swap the version in a confirmation dialog.
+export const useManualUpdateCheck = () =>
+  useQuery({
+    queryKey: ['manualCheckUpdate'],
+    queryFn: () => fetchCacheData(UPDATE_KEY, checkForUpdate),
+    retry: false,
+    staleTime: 0,
+    revalidateOnMount: true,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })

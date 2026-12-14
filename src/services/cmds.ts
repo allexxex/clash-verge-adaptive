@@ -358,6 +358,19 @@ export async function restartApp() {
   return commands.restartApp()
 }
 
+export async function checkAppUpdate() {
+  return commands.checkAppUpdate()
+}
+
+export async function downloadAppUpdate(
+  version: string,
+  onEvent: (event: DownloadEvent) => void,
+) {
+  const channel = new Channel<DownloadEvent>()
+  channel.onmessage = onEvent
+  return commands.downloadAppUpdate(version, channel)
+}
+
 export async function installUpdate(
   version: string,
   onEvent: (event: DownloadEvent) => void,

@@ -412,7 +412,7 @@
         "appLogMaxCount": "Maximale Anzahl der Anwendungsprotokolle",
         "autoCloseConnections": "Verbindungen automatisch schließen",
         "autoSwitchSelectorGroup": "Select-Gruppe automatisch umschalten",
-        "autoCheckUpdate": "Automatisch auf Updates prüfen",
+        "autoCheckUpdate": "Beim Start und täglich nach Updates suchen",
         "enableBuiltinEnhanced": "Eingebaute Verbesserungen aktivieren",
         "proxyLayoutColumns": "Anzahl der Spalten im Proxy-Layout",
         "autoLogClean": "Protokolle automatisch bereinigen",
@@ -441,11 +441,15 @@
     "update": {
       "title": "Neue Version v{{version}}",
       "actions": {
-        "goToRelease": "Zur Veröffentlichungsseite gehen",
-        "update": "Aktualisieren"
+        "goToRelease": "Auf GitHub herunterladen",
+        "update": "Herunterladen und prüfen",
+        "install": "Installieren und neu starten"
       },
       "messages": {
-        "available": "Eine neue Version ist verfügbar"
+        "available": "Eine neue Version ist verfügbar",
+        "failed": "Update fehlgeschlagen. Prüfe die Verbindung oder lade auf GitHub dasselbe Paketformat für deine Architektur herunter.",
+        "manual": "Dieses Paket muss manuell aktualisiert werden. Wähle auf GitHub dasselbe Paketformat für deine Architektur.",
+        "verified": "Signatur geprüft. Speichere deine Arbeit, bevor du die App aktualisierst und neu startest."
       },
       "alerts": {
         "note": "Hinweis",

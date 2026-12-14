@@ -412,7 +412,7 @@
         "appLogMaxCount": "App Log Max Count",
         "autoCloseConnections": "Тоташуларны автоматик ябу",
         "autoSwitchSelectorGroup": "Select төркемен автоматик күчерү",
-        "autoCheckUpdate": "Яңартуларны автоматик тикшерү",
+        "autoCheckUpdate": "Эшләтеп җибәргәндә һәм көн саен яңартуларны тикшерү",
         "enableBuiltinEnhanced": "Эчке камилләштерүне кабызу",
         "proxyLayoutColumns": "Прокси күрсәтү баганалары саны",
         "autoLogClean": "Логларны автоматик чистарту",
@@ -441,11 +441,15 @@
     "update": {
       "title": "New Version v{{version}}",
       "actions": {
-        "goToRelease": "Релизлар битенә күчү",
-        "update": "Яңарту"
+        "goToRelease": "GitHub аша йөкләү",
+        "update": "Йөкләү һәм тикшерү",
+        "install": "Урнаштыру һәм яңадан эшләтү"
       },
       "messages": {
-        "available": "Яңа версия бар"
+        "available": "Яңа версия бар",
+        "failed": "Яңартып булмады. Тоташуны тикшерегез яки GitHub аша шул ук төрдәге һәм архитектурадагы пакетны йөкләгез.",
+        "manual": "Кулдан яңарту кирәк. GitHub аша шул ук төрдәге һәм архитектурадагы пакетны йөкләгез.",
+        "verified": "Имза тикшерелде. Урнаштыру һәм яңадан эшләтү алдыннан эшегезне саклагыз."
       },
       "alerts": {
         "note": "Искәрмә",

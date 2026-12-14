@@ -14,6 +14,7 @@ import {
 } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
+import { useSetUpdateState } from '@/services/states'
 import { version } from '@root/package.json'
 
 import { BackupViewer } from './mods/backup-viewer'
@@ -31,6 +32,7 @@ interface Props {
 
 const SettingVergeAdvanced = ({ onError: _ }: Props) => {
   const { t } = useTranslation()
+  const setUpdateOpen = useSetUpdateState()
 
   const configRef = useRef<DialogRef>(null)
   const hotkeyRef = useRef<DialogRef>(null)
@@ -66,6 +68,13 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
       <LayoutViewer ref={layoutRef} />
       <BackupViewer ref={backupRef} />
       <LiteModeViewer ref={liteModeRef} />
+
+      <SettingItem
+        data-setting-target="settings.components.verge.advanced.fields.checkUpdates"
+        onClick={() => setUpdateOpen(true)}
+        label={t('settings.components.verge.advanced.fields.checkUpdates')}
+        secondary={`v${version} · allexxex/clash-verge-adaptive`}
+      />
 
       <SettingItem
         data-setting-target="settings.components.verge.advanced.fields.backupSetting"
