@@ -60,7 +60,7 @@ jobs:
         env:
           TARGET: ${{ inputs.target }}
         run: |
-          rows=$(jq -c --arg t "$TARGET" '[.[] | select($t == "all" or .target == $t)]' .github/adaptive-targets.json)
+          rows=$(jq -c --arg t "$TARGET" '[.[] | select($t == "all" or .target == $t or ($t == "rpm-native" and .native and (.target | endswith("-unknown-linux-gnu"))))]' .github/adaptive-targets.json)
           test "$rows" != '[]'
           echo "rows=$rows" >> "$GITHUB_OUTPUT"
       - name: Check release origin and revision
@@ -79,6 +79,7 @@ jobs:
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
   acceptance:
+    if: inputs.target != 'rpm-native'
     needs: plan
     name: Exercise ${{ matrix.target }}
     timeout-minutes: 25
@@ -139,3 +140,75 @@ jobs:
             export WEBKIT_DISABLE_DMABUF_RENDERER=1
           fi
           "${prefix[@]}" node scripts/adaptive-smoke-package.mjs "$TARGET" "$SOURCE_COMMIT"
+
+  fedora:
+    if: inputs.target == 'rpm-native'
+    needs: plan
+    name: Fedora 44 install and removal for ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.rows) }}
+    runs-on: ${{ matrix.testOS }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ matrix.target }}
+          path: candidate
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Validate the release source and package checksum
+        env:
+          REV: ${{ needs.plan.outputs.commit }}
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -eu
+          test "$REV" = "2f43950f7d23670860bb077f4f0adcf6391214f2"
+          test "$TARGET" = "$(uname -m)-unknown-linux-gnu"
+          cd candidate
+          jq -e --arg sha "$REV" --arg target "$TARGET" '
+            .version == "0.1.0" and .target == $target and .sourceCommit == $sha and
+            ([.artifacts[] | select(.kind=="installer-rpm")] | length) == 1' manifest.json
+          rpm=$(jq -er '.artifacts[]|select(.kind=="installer-rpm")|.name' manifest.json)
+          [[ "$rpm" =~ ^Clash-Verge-Adaptive_0\.1\.0_linux-(arm64|x64)\.rpm$ ]]
+          test "$(find . -maxdepth 1 -name '*.rpm' -type f | wc -l)" -eq 1
+          digest=$(jq -er '.artifacts[]|select(.kind=="installer-rpm")|.sha256' manifest.json)
+          core=$(jq -er .coreSha256 manifest.json)
+          [[ "$digest" =~ ^[a-f0-9]{64}$ && "$core" =~ ^[a-f0-9]{64}$ ]]
+          echo "$digest  $rpm" | sha256sum --check
+          printf 'CORE_SHA=%s\n' "$core" >> "$GITHUB_ENV"
+          printf 'RPM sha256=%s\n' "$digest"
+      - name: Install with DNF, verify linkage, run the core, and remove the RPM
+        shell: bash
+        run: |
+          docker run --rm -i --mount type=bind,src="$PWD/candidate",dst=/candidate,readonly \
+            -e CORE_SHA registry.fedoraproject.org/fedora@sha256:d381f14286f97db2acefefdd60722eb7b9080f07aaf6a16ea4d495e4bb31a5d7 \
+            bash -euo pipefail -s <<'FEDORA'
+          . /etc/os-release
+          test "$ID" = fedora
+          test "$VERSION_ID" = 44
+          rpm -qp --qf '%{NAME} %{VERSION} %{ARCH}\n' /candidate/*.rpm
+          pkg=clash-verge-adaptive
+          test "$(rpm -qp --qf '%{NAME} %{VERSION} %{ARCH}' /candidate/*.rpm)" = "$pkg 0.1.0 $(uname -m)"
+          dnf -y --setopt=install_weak_deps=False install /candidate/*.rpm
+          rpm -V "$pkg"
+          rpm -ql "$pkg" > /tmp/installed
+          gui=/usr/bin/clash-verge-adaptive
+          core=/usr/bin/verge-mihomo-adaptive
+          test -x "$gui"
+          echo "$CORE_SHA  $core" | sha256sum -c
+          ldd "$gui" > /tmp/links
+          if grep -F 'not found' /tmp/links; then exit 1; fi
+          "$core" -v
+          mkdir /tmp/validation
+          printf 'mode: rule\nrules:\n  - MATCH,DIRECT\n' > /tmp/validation/config.yaml
+          "$core" -t -d /tmp/validation -f /tmp/validation/config.yaml
+          dnf -y remove --no-autoremove "$pkg"
+          if rpm -q "$pkg"; then exit 1; fi
+          while IFS= read -r path; do
+            if [[ -f "$path" || -L "$path" ]]; then echo "Unremoved file $path"; exit 1; fi
+          done < /tmp/installed
+          echo "PASS Fedora 44 $(uname -m) DNF install, RPM verification, GUI linkage, core launch, configuration and removal"
+          FEDORA
