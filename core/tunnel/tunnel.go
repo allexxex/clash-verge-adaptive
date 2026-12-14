@@ -40,6 +40,7 @@ const (
 
 var (
 	status        = atomic.NewInt32Enum(Suspend)
+	initialTCP    = tcpStartup{ready: make(chan struct{}), pending: make(chan struct{}, queueCapacity)}
 	udpInit       sync.Once
 	udpQueues     []chan C.PacketAdapter
 	natTable      = nat.New()
@@ -143,6 +144,7 @@ func OnInnerLoading() {
 
 func OnRunning() {
 	status.Store(Running)
+	initialTCP.open()
 }
 
 func Status() TunnelStatus {
@@ -313,6 +315,45 @@ func SetFindProcessMode(mode process.FindProcessMode) {
 func isHandle(t C.Type) bool {
 	status := status.Load()
 	return status == Running || (status == Inner && t == C.INNER)
+}
+
+// Mixed listeners can accept clients before the initial providers have loaded.
+// Hold the original connection without touching its payload. A later reload
+// must still reject traffic while suspended, and provider fetches cannot wait
+// for their own completion.
+type tcpStartup struct {
+	ready   chan struct{}
+	pending chan struct{}
+	once    sync.Once
+}
+
+func (s *tcpStartup) open() {
+	s.once.Do(func() { close(s.ready) })
+}
+
+func (s *tcpStartup) wait(t C.Type, timeout time.Duration) bool {
+	if t == C.INNER {
+		return false
+	}
+	select {
+	case <-s.ready:
+		return isHandle(t)
+	default:
+	}
+	select {
+	case s.pending <- struct{}{}:
+		defer func() { <-s.pending }()
+	default:
+		return false
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-s.ready:
+		return isHandle(t)
+	case <-timer.C:
+		return false
+	}
 }
 
 func fixMetadata(metadata *C.Metadata) {
@@ -547,7 +588,7 @@ func handleUDPConn(packet C.PacketAdapter) {
 }
 
 func handleTCPConn(connCtx C.ConnContext) {
-	if !isHandle(connCtx.Metadata().Type) {
+	if t := connCtx.Metadata().Type; !isHandle(t) && !initialTCP.wait(t, C.DefaultTCPTimeout) {
 		_ = connCtx.Conn().Close()
 		return
 	}
