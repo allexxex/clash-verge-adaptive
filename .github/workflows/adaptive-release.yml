@@ -73,3 +73,14 @@ jobs:
           uploaded = draft()
           assert all(uploaded[f] == h for f,h in expected.items())
           print("Matched two pinned draft files for",target)
+      - name: Relay the x64 portable package for independent checks during the full download
+        if: inputs.target == 'x86_64-pc-windows-msvc'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verified-windows-x64-portable
+          path: |
+            input/manifest.json
+            input/Clash-Verge-Adaptive_0.1.1_windows-x64-portable.zip
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
